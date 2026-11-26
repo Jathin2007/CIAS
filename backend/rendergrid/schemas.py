@@ -1,0 +1,88 @@
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Preset = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"]
+
+
+class CompressParams(BaseModel):
+    """Validated compression options. Every field is an allowlisted value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    crf: int = Field(28, ge=18, le=36, description="x264 constant rate factor; higher = smaller file")
+    preset: Preset = "veryfast"
+    max_height: Literal[240, 360, 480, 720, 1080] | None = Field(
+        None, description="Downscale to at most this height. Never upscales."
+    )
+    audio_bitrate_k: Literal[64, 96, 128, 160] = 96
+
+
+class JobCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["compress"] = "compress"
+    input_asset_id: uuid.UUID
+    params: CompressParams = CompressParams()
+
+
+class MediaOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    kind: str
+    original_filename: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    duration_s: float | None
+    width: int | None
+    height: int | None
+    fps: float | None
+    video_codec: str | None
+    audio_codec: str | None
+    bit_rate: int | None
+    format_name: str | None
+    created_at: datetime
+
+
+class MediaDetail(MediaOut):
+    probe: dict
+
+
+class JobEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ts: datetime
+    kind: str
+    message: str
+    data: dict
+
+
+class JobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    type: str
+    status: str
+    params: dict
+    progress: float
+    attempts: int
+    max_attempts: int
+    cancel_requested: bool
+    worker_id: str | None
+    error: str | None
+    input_asset_id: uuid.UUID
+    output_asset_id: uuid.UUID | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    input_asset: MediaOut | None = None
+    output_asset: MediaOut | None = None
+
+
+class JobDetail(JobOut):
+    events: list[JobEventOut]

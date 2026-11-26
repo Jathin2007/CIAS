@@ -1,0 +1,104 @@
+"use client";
+
+import { Play } from "lucide-react";
+import { useState } from "react";
+import { api, type CompressParams, type Media } from "@/lib/api";
+import { Button, ErrorNote } from "./ui";
+
+const PRESETS: CompressParams["preset"][] = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"];
+const HEIGHTS: NonNullable<CompressParams["max_height"]>[] = [240, 360, 480, 720, 1080];
+const AUDIO: CompressParams["audio_bitrate_k"][] = [64, 96, 128, 160];
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <label className="block border-b border-line py-3">
+      <div className="mb-1.5 flex items-baseline justify-between gap-4">
+        <span className="text-[13px] font-medium">{label}</span>
+        {hint && <span className="font-mono text-[11px] text-muted">{hint}</span>}
+      </div>
+      {children}
+    </label>
+  );
+}
+
+const selectCls = "w-full border border-sand bg-surface px-2.5 py-1.5 font-mono text-[12.5px] text-ink";
+
+export function CompressForm({ asset, onCreated }: { asset: Media; onCreated: () => void }) {
+  const [params, setParams] = useState<CompressParams>({ crf: 28, preset: "veryfast", max_height: null, audio_bitrate_k: 96 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const set = <K extends keyof CompressParams>(k: K, v: CompressParams[K]) => setParams((p) => ({ ...p, [k]: v }));
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createJob(asset.id, params);
+      onCreated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <Field label="Quality (CRF)" hint={`${params.crf} · ${params.crf <= 23 ? "high quality" : params.crf <= 29 ? "balanced" : "small file"}`}>
+        <input
+          type="range"
+          min={18}
+          max={36}
+          value={params.crf}
+          onChange={(e) => set("crf", Number(e.target.value))}
+          className="w-full"
+          aria-label="Constant rate factor"
+        />
+        <div className="flex justify-between font-mono text-[10.5px] text-muted">
+          <span>18 · larger</span>
+          <span>36 · smaller</span>
+        </div>
+      </Field>
+      <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-3">
+        <Field label="Encoder preset" hint="speed vs size">
+          <select className={selectCls} value={params.preset} onChange={(e) => set("preset", e.target.value as CompressParams["preset"])}>
+            {PRESETS.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Max height">
+          <select
+            className={selectCls}
+            value={params.max_height ?? ""}
+            onChange={(e) => set("max_height", e.target.value ? (Number(e.target.value) as CompressParams["max_height"]) : null)}
+          >
+            <option value="">Keep {asset.height ? `${asset.height}p` : "original"}</option>
+            {HEIGHTS.filter((h) => !asset.height || h < asset.height).map((h) => (
+              <option key={h} value={h}>
+                {h}p
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Audio">
+          <select className={selectCls} value={params.audio_bitrate_k} onChange={(e) => set("audio_bitrate_k", Number(e.target.value) as CompressParams["audio_bitrate_k"])}>
+            {AUDIO.map((a) => (
+              <option key={a} value={a}>
+                AAC {a} kb/s
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <div className="mt-4 flex items-center justify-between gap-4">
+        <p className="font-mono text-[11px] text-muted">H.264 / AAC · MP4 · faststart</p>
+        <Button type="submit" disabled={busy}>
+          <Play size={13} aria-hidden /> {busy ? "Queuing…" : "Start compression"}
+        </Button>
+      </div>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </form>
+  );
+}

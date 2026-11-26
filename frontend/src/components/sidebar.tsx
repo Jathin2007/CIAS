@@ -1,0 +1,181 @@
+"use client";
+
+import {
+  Activity,
+  BarChart3,
+  Boxes,
+  Bot,
+  CalendarClock,
+  Coins,
+  FileText,
+  FlaskConical,
+  Gauge,
+  HardDrive,
+  ListChecks,
+  Menu,
+  Clapperboard,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Workflow,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useState } from "react";
+
+type Item = { label: string; href?: string; icon: LucideIcon; phase?: number };
+
+// Modules without an href are not built yet; they are shown with the phase that delivers them.
+const SECTIONS: { title: string; items: Item[] }[] = [
+  {
+    title: "Operate",
+    items: [
+      { label: "Command Center", href: "/", icon: Gauge },
+      { label: "Media Studio", href: "/media", icon: Clapperboard },
+      { label: "Job Manager", href: "/jobs", icon: ListChecks },
+    ],
+  },
+  {
+    title: "Infrastructure",
+    items: [
+      { label: "Worker Cluster", icon: Boxes, phase: 3 },
+      { label: "Smart Scheduler", icon: CalendarClock, phase: 3 },
+      { label: "Storage Manager", icon: HardDrive, phase: 5 },
+    ],
+  },
+  {
+    title: "Intelligence",
+    items: [
+      { label: "AI Copilot", icon: Bot, phase: 4 },
+      { label: "Workflow Builder", icon: Workflow, phase: 5 },
+      { label: "AI Workspace", icon: Sparkles, phase: 6 },
+    ],
+  },
+  {
+    title: "Laboratory",
+    items: [
+      { label: "Benchmark Lab", icon: BarChart3, phase: 5 },
+      { label: "Chaos Lab", icon: Zap, phase: 5 },
+      { label: "Cost Optimizer", icon: Coins, phase: 5 },
+    ],
+  },
+  {
+    title: "Governance",
+    items: [
+      { label: "Security & Audit", icon: ShieldCheck, phase: 5 },
+      { label: "Reports", icon: FileText, phase: 5 },
+      { label: "Settings", icon: Settings, phase: 5 },
+    ],
+  },
+];
+
+function NavList({ onNavigate }: { onNavigate?: () => void }) {
+  const pathname = usePathname();
+  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+
+  return (
+    <nav aria-label="Primary" className="space-y-6">
+      {SECTIONS.map((section) => (
+        <div key={section.title}>
+          <div className="eyebrow mb-2 px-3">{section.title}</div>
+          <ul className="space-y-px">
+            {section.items.map(({ label, href, icon: Icon, phase }) =>
+              href ? (
+                <li key={label}>
+                  <Link
+                    href={href}
+                    onClick={onNavigate}
+                    aria-current={isActive(href) ? "page" : undefined}
+                    className={`flex items-center gap-2.5 border-l-2 px-3 py-1.5 text-[13.5px] transition-colors ${
+                      isActive(href)
+                        ? "border-terracotta bg-surface font-medium text-ink"
+                        : "border-transparent text-ink/80 hover:bg-surface/70 hover:text-ink"
+                    }`}
+                  >
+                    <Icon size={15} strokeWidth={1.75} aria-hidden />
+                    {label}
+                  </Link>
+                </li>
+              ) : (
+                <li
+                  key={label}
+                  className="flex items-center gap-2.5 border-l-2 border-transparent px-3 py-1.5 text-[13.5px] text-muted/70"
+                  title={`Planned for Phase ${phase}`}
+                >
+                  <Icon size={15} strokeWidth={1.5} aria-hidden />
+                  <span className="flex-1">{label}</span>
+                  <span className="font-mono text-[10px] tracking-wide text-muted/80">P{phase}</span>
+                </li>
+              ),
+            )}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+function Brand() {
+  return (
+    <Link href="/" className="flex items-baseline gap-2">
+      <span className="grid h-6 w-6 shrink-0 translate-y-1 grid-cols-2 gap-[2px]" aria-hidden>
+        <span className="bg-espresso" />
+        <span className="bg-terracotta" />
+        <span className="bg-sage" />
+        <span className="bg-sand" />
+      </span>
+      <span className="font-display text-[22px] leading-none tracking-tight">
+        RenderGrid <span className="italic text-terracotta">AI</span>
+      </span>
+    </Link>
+  );
+}
+
+export function Sidebar() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      {/* Mobile header */}
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-bg/95 px-4 py-3 backdrop-blur lg:hidden">
+        <Brand />
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-label={open ? "Close navigation" : "Open navigation"}
+          className="p-1.5 text-ink"
+        >
+          {open ? <X size={20} /> : <Menu size={20} />}
+        </button>
+      </header>
+      {open && (
+        <div className="border-b border-line bg-bg px-2 py-4 lg:hidden">
+          <NavList onNavigate={() => setOpen(false)} />
+        </div>
+      )}
+
+      {/* Desktop sidebar */}
+      <aside className="sticky top-0 hidden h-screen flex-col border-r border-line px-3 py-6 lg:flex">
+        <div className="mb-8 px-3">
+          <Brand />
+          <p className="mt-2 font-mono text-[10.5px] leading-snug text-muted">
+            Media processing &amp; workload
+            <br />
+            orchestration · local-first
+          </p>
+        </div>
+        <div className="flex-1 overflow-y-auto">
+          <NavList />
+        </div>
+        <div className="mt-4 flex items-center gap-2 border-t border-line px-3 pt-4 font-mono text-[10.5px] text-muted">
+          <Activity size={12} aria-hidden />
+          Phase 1 · v0.1.0
+        </div>
+      </aside>
+    </>
+  );
+}

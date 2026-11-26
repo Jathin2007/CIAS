@@ -1,0 +1,87 @@
+"""Test configuration. Runs inside the api container against an isolated
+database (<db>_test), Redis DB 15 and a temporary media root.
+
+    docker compose run --rm api pytest
+"""
+
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+_base_url = os.environ.get("RG_DATABASE_URL", "postgresql+psycopg://rendergrid:rendergrid@postgres:5432/rendergrid")
+_prefix, _dbname = _base_url.rsplit("/", 1)
+TEST_DB = f"{_dbname}_test"
+os.environ["RG_DATABASE_URL"] = f"{_prefix}/{TEST_DB}"
+os.environ["RG_REDIS_URL"] = os.environ.get("RG_REDIS_URL", "redis://redis:6379/0").rsplit("/", 1)[0] + "/15"
+_media = tempfile.mkdtemp(prefix="rg-test-media-")
+os.environ["RG_MEDIA_ROOT"] = _media
+os.environ["TMPDIR"] = tempfile.gettempdir()
+
+import psycopg  # noqa: E402
+import pytest  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+
+def _ensure_test_db() -> None:
+    admin = _prefix.replace("postgresql+psycopg://", "postgresql://") + "/postgres"
+    with psycopg.connect(admin, autocommit=True) as conn:
+        if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (TEST_DB,)).fetchone():
+            conn.execute(f'CREATE DATABASE "{TEST_DB}"')
+
+
+_ensure_test_db()
+
+from rendergrid.db import Base, SessionLocal, engine  # noqa: E402
+from rendergrid import models  # noqa: E402,F401
+from rendergrid.queue import get_redis  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def schema():
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    yield
+    Base.metadata.drop_all(engine)
+
+
+@pytest.fixture(autouse=True)
+def clean_state(schema):
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE job_events, jobs, media_assets CASCADE"))
+    get_redis().flushdb()
+    yield
+
+
+@pytest.fixture
+def db():
+    with SessionLocal() as session:
+        yield session
+
+
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+
+    from rendergrid.api.main import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+def make_video(path: Path, seconds: float = 3, size: str = "640x360", audio: bool = True) -> Path:
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=25"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"]
+    cmd += ["-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p"]
+    if audio:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd.append(str(path))
+    subprocess.run(cmd, check=True)
+    return path
+
+
+@pytest.fixture(scope="session")
+def sample_video(tmp_path_factory) -> Path:
+    return make_video(tmp_path_factory.mktemp("samples") / "sample.mp4")

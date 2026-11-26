@@ -1,0 +1,118 @@
+# RenderGrid AI — local stack. Start: ./scripts/start.sh   Stop (keeps data): ./scripts/stop.sh
+# Only the frontend (3000) and API (8100) are published, and only on 127.0.0.1.
+# Postgres and Redis live on an internal network with no published ports.
+name: rendergrid
+
+x-python-env: &python-env
+  RG_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-rendergrid}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rendergrid}
+  RG_REDIS_URL: redis://redis:6379/0
+  RG_MEDIA_ROOT: /data
+  RG_MAX_UPLOAD_MB: ${RG_MAX_UPLOAD_MB:-500}
+  RG_FFMPEG_THREADS: ${RG_FFMPEG_THREADS:-2}
+  RG_JOB_TIMEOUT_SECONDS: ${RG_JOB_TIMEOUT_SECONDS:-1800}
+  RG_OLLAMA_URL: ${RG_OLLAMA_URL:-http://host.docker.internal:11434}
+  RG_OLLAMA_MODEL: ${RG_OLLAMA_MODEL:-qwen2.5:3b}
+  TMPDIR: /data/tmp
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rendergrid}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-rendergrid}
+    volumes:
+      - rg-pgdata:/var/lib/postgresql/data
+    networks: [rg-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 1.0
+    labels: { com.rendergrid.role: database }
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - rg-redis:/data
+    networks: [rg-data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 160m
+    cpus: 0.5
+    labels: { com.rendergrid.role: queue }
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    image: rendergrid/python:dev
+    environment: *python-env
+    volumes:
+      - rg-media:/data
+    networks: [rg-data, rg-edge]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${RG_API_PORT:-8100}:8000"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    mem_limit: 768m
+    cpus: 1.0
+    labels: { com.rendergrid.role: api }
+    restart: unless-stopped
+
+  worker:
+    image: rendergrid/python:dev
+    command: ["python", "-m", "rendergrid.worker"]
+    environment: *python-env
+    volumes:
+      - rg-media:/data
+    networks: [rg-data]
+    depends_on:
+      api: { condition: service_healthy }   # api runs the migrations
+    # Phase 1: one worker. Phase 3's controller manages additional replicas (max 3).
+    mem_limit: 1g
+    cpus: 2.0
+    stop_grace_period: 60s
+    labels: { com.rendergrid.role: media-worker }
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:${RG_API_PORT:-8100}
+    image: rendergrid/frontend:dev
+    networks: [rg-edge]
+    ports:
+      - "127.0.0.1:${RG_WEB_PORT:-3000}:3000"
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 384m
+    cpus: 1.0
+    labels: { com.rendergrid.role: frontend }
+    restart: unless-stopped
+
+networks:
+  rg-data:
+    internal: true
+  rg-edge: {}
+
+volumes:
+  rg-pgdata:
+  rg-redis:
+  rg-media:

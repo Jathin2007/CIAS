@@ -1,0 +1,30 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Media and generated data
+samples/
+benchmarks/results/
+*.mp4
+*.mov
+*.mkv
+*.webm
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

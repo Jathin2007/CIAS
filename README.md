@@ -1,0 +1,75 @@
+# RenderGrid AI
+
+**AI-Driven Cloud-Native Media Processing, Autonomous Workload Orchestration and Infrastructure Optimization Platform**
+
+P Jathin Reddy · 2510030254 · KL University, Aziz Nagar Campus
+Cloud Infrastructure and Services — 25CS2206E
+
+A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
+services and no internet connection after setup.
+
+> **Status: Phase 1 (working foundation).** You can upload a real video, compress it with FFmpeg on
+> a queued worker container, track progress, and play or download the verified output. Job state
+> survives restarts, and a job interrupted by a dead worker is recovered automatically. Later
+> modules appear in the navigation marked with the phase that delivers them. See
+> [docs/implementation-checklist.md](docs/implementation-checklist.md).
+
+## Quick start
+
+Requirements: Docker Desktop (8 GiB VM recommended), and FFmpeg on the host if you want to use
+the demo and smoke scripts.
+
+```bash
+./scripts/preflight.sh      # read-only environment checks
+./scripts/start.sh          # build and start; creates .env with a random DB password
+```
+
+- App: http://localhost:3000
+- API docs (OpenAPI): http://localhost:8100/docs
+
+```bash
+./scripts/smoke-test.sh     # end-to-end: upload → compress → download → verify
+./scripts/healthcheck.sh    # container, worker, queue and Ollama status
+./scripts/demo-prep.sh      # preflight + start + sample videos + smoke test
+./scripts/stop.sh           # stop; database, queue and media volumes are kept
+```
+
+Ports, limits and the Ollama URL are set in `.env` (see [.env.example](.env.example)). Only
+127.0.0.1 is bound. Postgres and Redis are not published.
+
+## Tests
+
+```bash
+docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
+```
+
+The tests run against real Postgres, Redis and FFmpeg inside the API container, using a separate
+`_test` database. They cover:
+
+- ffprobe and FFmpeg wrappers: progress, cancellation and failure handling.
+- Path traversal protection.
+- Upload validation: size, type and content.
+- The full upload → compress → download flow, including Range requests.
+- Idempotent dispatch, cancellation, lease expiry and requeue, fencing, max-attempt failure, and cascading deletes.
+
+## Architecture
+
+See [docs/architecture.md](docs/architecture.md). In short:
+
+- FastAPI and a Python worker share one image.
+- Postgres is the source of truth for job state, and Redis carries job IDs.
+- Workers claim jobs atomically and hold a renewable lease. A reaper recovers jobs whose worker died.
+- FFmpeg runs with validated arguments and bounded threads, and every output is verified before it is recorded.
+- The frontend is Next.js with Tailwind and Recharts.
+
+All "distributed" behaviour is between containers on one machine, not across multiple machines.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `backend/` | API, worker, models, migrations, tests |
+| `frontend/` | Next.js application |
+| `scripts/` | preflight, start/stop, health, smoke test, demo prep |
+| `docs/` | architecture, checklist, phase reports |
+| `workers/`, `orchestration/`, `ai/`, `monitoring/`, `infrastructure/`, `benchmarks/`, `tests/` | reserved for later phases (each has a README) |
