@@ -20,12 +20,17 @@ class CompressParams(BaseModel):
     audio_bitrate_k: Literal[64, 96, 128, 160] = 96
 
 
+Strategy = Literal["single", "segmented"]
+
+
 class JobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["compress"] = "compress"
     input_asset_id: uuid.UUID
     params: CompressParams = CompressParams()
+    strategy: Strategy = "single"
+    segment_seconds: int = Field(6, ge=2, le=60, description="Target segment length (segmented only)")
 
 
 class MediaOut(BaseModel):
@@ -45,6 +50,7 @@ class MediaOut(BaseModel):
     audio_codec: str | None
     bit_rate: int | None
     format_name: str | None
+    video_frames: int | None = None
     created_at: datetime
 
 
@@ -62,18 +68,56 @@ class JobEventOut(BaseModel):
     data: dict
 
 
+class TaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    kind: str
+    seq: int
+    status: str
+    params: dict
+    weight: float
+    progress: float
+    attempts: int
+    max_attempts: int
+    worker_id: str | None
+    error: str | None
+    available_at: datetime
+    output_bytes: int | None
+    output_frames: int | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class DeadTaskOut(TaskOut):
+    job_id: uuid.UUID
+
+
+class TaskCounts(BaseModel):
+    total: int = 0
+    pending: int = 0
+    queued: int = 0
+    running: int = 0
+    completed: int = 0
+    dead: int = 0
+    cancelled: int = 0
+
+
 class JobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     type: str
     status: str
+    strategy: str
+    segment_seconds: int | None
+    total_frames: int | None
     params: dict
-    progress: float
-    attempts: int
-    max_attempts: int
+    progress: float = 0.0
+    task_counts: TaskCounts = TaskCounts()
+    workers: list[str] = []
     cancel_requested: bool
-    worker_id: str | None
     error: str | None
     input_asset_id: uuid.UUID
     output_asset_id: uuid.UUID | None
@@ -86,3 +130,4 @@ class JobOut(BaseModel):
 
 class JobDetail(JobOut):
     events: list[JobEventOut]
+    tasks: list[TaskOut]

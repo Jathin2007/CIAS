@@ -1,9 +1,16 @@
 """Media worker process.
 
-Loop: pop a job ID from Redis → atomically claim the job row → run FFmpeg with
-bounded threads → verify the output → record it. A heartbeat thread publishes
-worker state to Redis (TTL key) and renews the job lease. SIGTERM triggers a
-graceful stop: the current job finishes, no new job is taken.
+Loop: pop a task ID from Redis → atomically claim the task row → execute it with
+bounded FFmpeg threads → verify the result → record it (fenced on ownership).
+A heartbeat thread publishes worker state to Redis (TTL key) and renews the task
+lease. One worker at a time also runs the dispatcher/reaper. SIGTERM triggers a
+graceful stop: the current task finishes, no new task is taken.
+
+Task kinds:
+  transcode      whole file in one pass (strategy = single)
+  video_segment  exactly N frames from a frame offset, video only
+  audio          whole audio track, encoded once
+  assemble       lossless concat of segments + audio mux, then verification
 
 Run with:  python -m rendergrid.worker
 """
@@ -16,19 +23,27 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
+
+from sqlalchemy import select
 
 from rendergrid import queue, storage
 from rendergrid.config import get_settings
 from rendergrid.db import SessionLocal
-from rendergrid.media.ffmpeg import FFmpegCancelled, FFmpegError, build_compress_cmd, run_ffmpeg, tail
-from rendergrid.media.probe import ProbeError, probe
-from rendergrid.models import MediaAsset
+from rendergrid.media import ffmpeg
+from rendergrid.media.ffmpeg import FFmpegCancelled, FFmpegError
+from rendergrid.media.probe import ProbeError, count_video_frames, probe
+from rendergrid.models import Job, MediaAsset, Task
 from rendergrid.schemas import CompressParams
-from rendergrid.services import jobs as job_svc
+from rendergrid.services import jobs as svc
 from rendergrid.services.media import apply_probe
 
 log = logging.getLogger("rendergrid.worker")
+
+
+class VerificationError(Exception):
+    """Output failed an integrity check. Deterministic: not retried."""
 
 
 class Worker:
@@ -39,23 +54,28 @@ class Worker:
         self.id = worker_id or f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
         self.r = queue.get_redis()
         self.stop = threading.Event()
-        self.current_job: str | None = None
+        self.current_task: str | None = None
+        self.current_kind = ""
+        self.current_job = ""
         self.completed = 0
         self.failed = 0
         self.started_at = datetime.now(UTC).isoformat()
         self._last_reap = 0.0
+        self._hb_stop = threading.Event()
 
-    # ---- heartbeat -------------------------------------------------------
+    # ---- heartbeat -------------------------------------------------------------
     def publish_state(self) -> None:
         key = queue.WORKER_KEY_PREFIX + self.id
         self.r.hset(key, mapping={
             "id": self.id,
             "hostname": socket.gethostname(),
             "pid": os.getpid(),
-            "state": "busy" if self.current_job else ("stopping" if self.stop.is_set() else "idle"),
-            "current_job": self.current_job or "",
-            "jobs_completed": self.completed,
-            "jobs_failed": self.failed,
+            "state": "busy" if self.current_task else ("stopping" if self.stop.is_set() else "idle"),
+            "current_task": self.current_task or "",
+            "current_kind": self.current_kind,
+            "current_job": self.current_job,
+            "tasks_completed": self.completed,
+            "tasks_failed": self.failed,
             "ffmpeg_threads": self.settings.ffmpeg_threads,
             "started_at": self.started_at,
             "last_seen": datetime.now(UTC).isoformat(),
@@ -66,135 +86,197 @@ class Worker:
         while not self._hb_stop.is_set():
             try:
                 self.publish_state()
-                if self.current_job:
+                if self.current_task:
                     with SessionLocal() as db:
-                        job_svc.extend_lease(db, uuid.UUID(self.current_job), self.id)
+                        svc.extend_lease(db, uuid.UUID(self.current_task), self.id)
             except Exception:
                 log.exception("heartbeat failed")
             self._hb_stop.wait(self.settings.worker_heartbeat_seconds)
 
-    # ---- recovery ----------------------------------------------------------
+    # ---- dispatcher / reaper -----------------------------------------------------
     def maybe_reap(self) -> None:
         if time.monotonic() - self._last_reap < self.settings.reaper_interval_seconds:
             return
         self._last_reap = time.monotonic()
-        # Only one worker reaps per interval.
         if not self.r.set(queue.REAPER_LOCK, self.id, nx=True, ex=self.settings.reaper_interval_seconds):
-            return
+            return  # another worker is the dispatcher this interval
         with SessionLocal() as db:
-            result = job_svc.reap(db, self.r)
-        if any(result.values()):
+            result = svc.reap(db, self.r)
+        if result["requeued"] or result["dead"] or result["assembly_queued"]:
             log.info("reaper: %s", result)
 
-    # ---- processing --------------------------------------------------------
-    def process(self, job_id: uuid.UUID) -> str | None:
-        """Claim and run one job. Returns the terminal status, or None if not claimed."""
+    # ---- task execution ----------------------------------------------------------
+    def process(self, task_id: uuid.UUID) -> str | None:
+        """Claim and run one task. Returns its resulting status, or None if not claimed."""
         with SessionLocal() as db:
-            job = job_svc.claim(db, job_id, self.id)
-            if job is None:
+            task = svc.claim(db, task_id, self.id)
+            if task is None:
                 return None
-            self.current_job = str(job_id)
-            self.publish_state()
-            src_rel = job.input_asset.stored_path
-            duration = job.input_asset.duration_s
-            params = CompressParams.model_validate(job.params)
+            job = db.get(Job, task.job_id)
+            ctx = TaskContext(
+                task=task, job_id=job.id, src=storage.resolve(job.input_asset.stored_path),
+                src_duration=job.input_asset.duration_s, src_name=job.input_asset.original_filename,
+                params=CompressParams.model_validate(job.params), job_dir_rel=storage.job_dir_rel(str(job.id)),
+            )
+        self.current_task, self.current_kind, self.current_job = str(task_id), task.kind, str(ctx.job_id)
+        self.publish_state()
 
-        job_dir_rel = storage.job_dir_rel(str(job_id))
-        job_dir = storage.resolve(job_dir_rel)
-        partial = job_dir / "output.partial.mp4"
-        final = job_dir / "output.mp4"
-        log_path = job_dir / "ffmpeg.log"
-        threads = self.settings.ffmpeg_threads
-        cmd = build_compress_cmd(storage.resolve(src_rel), partial, params, threads)
-
-        last_write = [0.0]
-
-        def on_progress(p: float) -> None:
-            if time.monotonic() - last_write[0] >= 1.0:
-                last_write[0] = time.monotonic()
-                with SessionLocal() as db:
-                    job_svc.set_progress(db, job_id, self.id, round(p, 4))
-
-        def should_cancel() -> bool:
-            with SessionLocal() as db:
-                return job_svc.cancel_requested(db, job_id)
-
-        status = "failed"
+        status: str | None = None
         try:
-            with SessionLocal() as db:
-                job_svc.add_event(db, job_id, "ffmpeg_started",
-                                  f"FFmpeg started (libx264 {params.preset}, CRF {params.crf}, {threads} threads)",
-                                  threads=threads)
-                db.commit()
-            result = run_ffmpeg(cmd, duration_s=duration, log_path=log_path, on_progress=on_progress,
-                                should_cancel=should_cancel, timeout_s=self.settings.job_timeout_seconds)
-            out_asset = self._verify_output(partial, final, duration, job_dir_rel)
-            with SessionLocal() as db:
-                ok = job_svc.finish(db, job_id, self.id, "completed", output_asset=out_asset, event=(
-                    "completed", f"Completed in {result.elapsed_s:.1f}s; output verified",
-                    {"elapsed_s": round(result.elapsed_s, 3), "output_bytes": out_asset.size_bytes},
-                ))
-            status = "completed" if ok else "lost"
+            handler = {"transcode": self._transcode, "video_segment": self._segment,
+                       "audio": self._audio, "assemble": self._assemble}[task.kind]
+            status = "completed" if handler(ctx) else "lost"
         except FFmpegCancelled:
-            partial.unlink(missing_ok=True)
+            status = "cancelled"  # job was cancelled/failed; tasks were already closed by that action
+        except (FFmpegError, VerificationError, ProbeError) as exc:
+            retryable = isinstance(exc, FFmpegError) and exc.retryable
             with SessionLocal() as db:
-                job_svc.finish(db, job_id, self.id, "cancelled", event=("cancelled", "FFmpeg stopped by user request", {}))
-            status = "cancelled"
-        except (FFmpegError, OutputVerificationError) as exc:
-            # Deterministic media failures are not retried: same input → same error.
-            partial.unlink(missing_ok=True)
+                status = svc.fail_task(db, ctx.task, self.id, str(exc), retryable=retryable)
+        except Exception as exc:  # infrastructure or programming error → retry with backoff
+            log.exception("unexpected error in task %s", task_id)
             with SessionLocal() as db:
-                job_svc.finish(db, job_id, self.id, "failed", error=str(exc)[:2000],
-                               event=("failed", "Processing failed", {"log_tail": tail(log_path, 15)}))
-            status = "failed"
-        except Exception as exc:
-            log.exception("unexpected error in job %s", job_id)
-            partial.unlink(missing_ok=True)
-            with SessionLocal() as db:
-                job_svc.finish(db, job_id, self.id, "failed", error=f"Worker error: {exc}"[:2000],
-                               event=("failed", "Unexpected worker error", {}))
-            status = "failed"
+                status = svc.fail_task(db, ctx.task, self.id, f"Worker error: {exc}", retryable=True)
         finally:
-            self.current_job = None
+            for p in ctx.scratch:
+                p.unlink(missing_ok=True)
+            self.current_task, self.current_kind, self.current_job = None, "", ""
             if status == "completed":
                 self.completed += 1
-            elif status == "failed":
+            elif status in ("dead", "queued"):
                 self.failed += 1
             try:
                 self.publish_state()
             except Exception:
                 log.exception("could not publish state")
         if status == "lost":
-            # Our lease expired and another worker took over; discard our output record.
-            log.warning("job %s was reassigned before completion; result discarded", job_id)
+            log.warning("task %s was reassigned or its job ended before completion; result discarded", task_id)
         return status
 
-    def _verify_output(self, partial: Path, final: Path, src_duration: float | None, job_dir_rel: str) -> MediaAsset:
-        if not partial.exists() or partial.stat().st_size == 0:
-            raise OutputVerificationError("FFmpeg produced no output file")
+    def _run(self, ctx: "TaskContext", cmd: list[str], *, frames: int | None = None,
+             duration: float | None = None) -> float:
+        last = [0.0]
+
+        def on_progress(p: float) -> None:
+            if time.monotonic() - last[0] >= 1.0:
+                last[0] = time.monotonic()
+                with SessionLocal() as db:
+                    svc.set_progress(db, ctx.task.id, self.id, round(p, 4))
+
+        def should_cancel() -> bool:
+            with SessionLocal() as db:
+                return svc.job_should_stop(db, ctx.job_id)
+
+        result = ffmpeg.run_ffmpeg(cmd, log_path=ctx.job_dir / "ffmpeg.log", total_frames=frames,
+                                   duration_s=duration, on_progress=on_progress, should_cancel=should_cancel,
+                                   timeout_s=self.settings.job_timeout_seconds)
+        return result.elapsed_s
+
+    def _still_owner(self, ctx: "TaskContext") -> bool:
+        with SessionLocal() as db:
+            return svc.extend_lease(db, ctx.task.id, self.id)
+
+    def _transcode(self, ctx: "TaskContext") -> bool:
+        partial = ctx.partial("output", ".mp4", self.id)
+        final = ctx.job_dir / "output.mp4"
+        cmd = ffmpeg.build_compress_cmd(ctx.src, partial, ctx.params, self.settings.ffmpeg_threads)
+        elapsed = self._run(ctx, cmd, duration=ctx.src_duration)
+        info = verify_video(partial, ctx.src_duration)
+        if not self._still_owner(ctx):
+            return False
+        partial.replace(final)
+        asset = output_asset(final, f"{ctx.job_dir_rel}/output.mp4", info)
+        with SessionLocal() as db:
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=asset.stored_path,
+                                     output_bytes=asset.size_bytes, output_asset=asset,
+                                     message=f"Completed in {elapsed:.1f}s on {self.id}; output verified")
+
+    def _segment(self, ctx: "TaskContext") -> bool:
+        p = ctx.task.params
+        name = f"seg_{ctx.task.seq:04d}.mp4"
+        partial = ctx.partial(f"seg_{ctx.task.seq:04d}", ".mp4", self.id)
+        cmd = ffmpeg.build_segment_cmd(ctx.src, partial, ctx.params, self.settings.ffmpeg_threads,
+                                       start_frame=p["start_frame"], frame_count=p["frame_count"],
+                                       rate=Fraction(p["rate"]))
+        self._run(ctx, cmd, frames=p["frame_count"])
+        frames = count_video_frames(partial)
+        if frames != p["frame_count"]:
+            raise VerificationError(f"Segment {ctx.task.seq} has {frames} frames, expected {p['frame_count']}")
+        if not self._still_owner(ctx):
+            return False
+        final = ctx.job_dir / name
+        partial.replace(final)  # atomic: a segment file is either complete or absent
+        with SessionLocal() as db:
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=f"{ctx.job_dir_rel}/{name}",
+                                     output_bytes=final.stat().st_size, output_frames=frames)
+
+    def _audio(self, ctx: "TaskContext") -> bool:
+        partial = ctx.partial("audio", ".m4a", self.id)
+        cmd = ffmpeg.build_audio_cmd(ctx.src, partial, ctx.params, self.settings.ffmpeg_threads)
+        self._run(ctx, cmd, duration=ctx.src_duration)
         try:
             info = probe(partial)
         except ProbeError as exc:
-            raise OutputVerificationError(f"Output is not readable: {exc}") from exc
-        if not info.has_video or not info.duration_s:
-            raise OutputVerificationError("Output has no video stream")
-        if src_duration:
-            tolerance = max(1.0, 0.02 * src_duration)
-            if abs(info.duration_s - src_duration) > tolerance:
-                raise OutputVerificationError(
-                    f"Output duration {info.duration_s:.2f}s differs from input {src_duration:.2f}s")
+            raise VerificationError(f"Audio output unreadable: {exc}") from exc
+        if not info.audio_codec or not info.duration_s:
+            raise VerificationError("Audio output has no audio stream")
+        if not self._still_owner(ctx):
+            return False
+        final = ctx.job_dir / "audio.m4a"
         partial.replace(final)
-        asset = MediaAsset(
-            id=uuid.uuid4(), kind="output", original_filename="",
-            stored_path=f"{job_dir_rel}/output.mp4", content_type="video/mp4",
-            size_bytes=final.stat().st_size, sha256=storage.sha256_file(final),
-        )
-        apply_probe(asset, info)
-        return asset
+        with SessionLocal() as db:
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=f"{ctx.job_dir_rel}/audio.m4a",
+                                     output_bytes=final.stat().st_size)
 
-    # ---- main loop ---------------------------------------------------------
+    def _assemble(self, ctx: "TaskContext") -> bool:
+        with SessionLocal() as db:
+            parts = list(db.scalars(select_segments(ctx.job_id)))
+            audio = db.scalar(select_audio(ctx.job_id))
+        expected_total = ctx.task.params["total_frames"]
+        if len(parts) != ctx.task.params["segments"] or any(t.status != "completed" for t in parts):
+            raise VerificationError("Not all segments are complete")
+        names = []
+        for t in parts:  # checkpoint integrity: every segment must still be on disk and complete
+            path = storage.resolve(t.output_path)
+            if not path.is_file() or path.stat().st_size != t.output_bytes:
+                raise VerificationError(f"Segment {t.seq} is missing or changed on disk")
+            names.append(path.name)
+        if sum(t.output_frames or 0 for t in parts) != expected_total:
+            raise VerificationError("Segment frame counts do not add up to the source frame count")
+
+        list_path = ctx.job_dir / "segments.txt"
+        ffmpeg.write_concat_list(list_path, names)
+        audio_path = storage.resolve(audio.output_path) if audio is not None else None
+        partial = ctx.partial("output", ".mp4", self.id)
+        self._run(ctx, ffmpeg.build_assemble_cmd(list_path, audio_path, partial), duration=ctx.src_duration)
+
+        info = verify_video(partial, ctx.src_duration)
+        frames = count_video_frames(partial)
+        if frames != expected_total:
+            raise VerificationError(f"Assembled output has {frames} frames, source has {expected_total}")
+        if ctx.task.params.get("has_audio") and not info.audio_codec:
+            raise VerificationError("Assembled output is missing its audio track")
+        if not self._still_owner(ctx):
+            return False
+        final = ctx.job_dir / "output.mp4"
+        partial.replace(final)
+        asset = output_asset(final, f"{ctx.job_dir_rel}/output.mp4", info)
+        asset.video_frames = frames
+        with SessionLocal() as db:
+            ok = svc.complete_task(
+                db, self.r, ctx.task, self.id, output_path=asset.stored_path, output_bytes=asset.size_bytes,
+                output_frames=frames, output_asset=asset,
+                message=f"Assembled {len(parts)} segments{' + audio' if audio_path else ''}: "
+                        f"{frames}/{expected_total} frames, output verified")
+        if ok:  # intermediate files are no longer needed once the verified output exists
+            for name in names:
+                (ctx.job_dir / name).unlink(missing_ok=True)
+            list_path.unlink(missing_ok=True)
+            if audio_path:
+                audio_path.unlink(missing_ok=True)
+        return ok
+
+    # ---- main loop -----------------------------------------------------------------
     def run(self) -> None:
-        self._hb_stop = threading.Event()
         hb = threading.Thread(target=self._heartbeat_loop, daemon=True)
         hb.start()
         log.info("worker %s started (ffmpeg threads=%s)", self.id, self.settings.ffmpeg_threads)
@@ -202,16 +284,15 @@ class Worker:
             while not self.stop.is_set():
                 try:
                     self.maybe_reap()
-                    item = self.r.blpop([queue.MEDIA_QUEUE], timeout=2)
+                    item = self.r.blpop([queue.TASK_QUEUE], timeout=2)
                     if item is None:
                         continue
-                    _, raw_id = item
                     try:
-                        job_id = uuid.UUID(raw_id)
+                        task_id = uuid.UUID(item[1])
                     except ValueError:
-                        log.warning("discarding malformed queue entry %r", raw_id)
+                        log.warning("discarding malformed queue entry %r", item[1])
                         continue
-                    self.process(job_id)
+                    self.process(task_id)
                 except Exception:
                     log.exception("worker loop error; backing off")
                     self.stop.wait(2)
@@ -221,9 +302,68 @@ class Worker:
             self.r.delete(queue.WORKER_KEY_PREFIX + self.id)
             log.info("worker %s stopped", self.id)
 
+    def drain(self, max_tasks: int = 1000) -> int:
+        """Process queued tasks in-process until the queue is empty (used by tests)."""
+        n = 0
+        while n < max_tasks:
+            item = self.r.lpop(queue.TASK_QUEUE)
+            if item is None:
+                with SessionLocal() as db:
+                    svc.reap(db, self.r)
+                item = self.r.lpop(queue.TASK_QUEUE)
+                if item is None:
+                    return n
+            if self.process(uuid.UUID(item)) is not None:
+                n += 1
+        return n
 
-class OutputVerificationError(Exception):
-    pass
+
+class TaskContext:
+    def __init__(self, task: Task, job_id: uuid.UUID, src: Path, src_duration: float | None, src_name: str,
+                 params: CompressParams, job_dir_rel: str):
+        self.task, self.job_id, self.src, self.src_duration = task, job_id, src, src_duration
+        self.src_name, self.params, self.job_dir_rel = src_name, params, job_dir_rel
+        self.job_dir = storage.resolve(job_dir_rel)
+        self.job_dir.mkdir(parents=True, exist_ok=True)
+        self.scratch: list[Path] = []
+
+    def partial(self, stem: str, ext: str, worker_id: str) -> Path:
+        # Unique per worker so a stale worker can never write into the new owner's file.
+        p = self.job_dir / f"{stem}.{worker_id[-6:]}.partial{ext}"
+        self.scratch.append(p)
+        return p
+
+
+def select_segments(job_id: uuid.UUID):
+    return select(Task).where(Task.job_id == job_id, Task.kind == "video_segment").order_by(Task.seq)
+
+
+def select_audio(job_id: uuid.UUID):
+    return select(Task).where(Task.job_id == job_id, Task.kind == "audio", Task.status == "completed")
+
+
+def verify_video(path: Path, src_duration: float | None):
+    if not path.exists() or path.stat().st_size == 0:
+        raise VerificationError("FFmpeg produced no output file")
+    try:
+        info = probe(path)
+    except ProbeError as exc:
+        raise VerificationError(f"Output is not readable: {exc}") from exc
+    if not info.has_video or not info.duration_s:
+        raise VerificationError("Output has no video stream")
+    if src_duration:
+        tolerance = max(1.0, 0.02 * src_duration)
+        if abs(info.duration_s - src_duration) > tolerance:
+            raise VerificationError(f"Output duration {info.duration_s:.2f}s differs from input {src_duration:.2f}s")
+    return info
+
+
+def output_asset(final: Path, rel: str, info) -> MediaAsset:
+    asset = MediaAsset(id=uuid.uuid4(), kind="output", original_filename="", stored_path=rel,
+                       content_type="video/mp4", size_bytes=final.stat().st_size,
+                       sha256=storage.sha256_file(final))
+    apply_probe(asset, info)
+    return asset
 
 
 def main() -> None:
@@ -231,7 +371,7 @@ def main() -> None:
     worker = Worker()
 
     def handle(signum, _frame):
-        log.info("signal %s received; finishing current job then stopping", signum)
+        log.info("signal %s received; finishing current task then stopping", signum)
         worker.stop.set()
 
     signal.signal(signal.SIGTERM, handle)

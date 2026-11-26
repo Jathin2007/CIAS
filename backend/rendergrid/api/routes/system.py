@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from rendergrid import __version__, queue, storage
 from rendergrid.config import get_settings
 from rendergrid.db import get_db
-from rendergrid.models import JOB_STATUSES, Job, JobEvent, MediaAsset
+from rendergrid.models import JOB_STATUSES, TASK_STATUSES, Job, JobEvent, MediaAsset, Task
 
 router = APIRouter(tags=["system"])
 
@@ -57,6 +57,10 @@ def overview(db: Session = Depends(get_db)):
     for status, n in db.execute(select(Job.status, func.count()).group_by(Job.status)):
         counts[status] = n
 
+    task_counts = dict.fromkeys(TASK_STATUSES, 0)
+    for status, n in db.execute(select(Task.status, func.count()).group_by(Task.status)):
+        task_counts[status] = n
+
     media_bytes = {k: 0 for k in ("upload", "output")}
     media_count = {k: 0 for k in ("upload", "output")}
     for kind, n, total in db.execute(
@@ -84,6 +88,7 @@ def overview(db: Session = Depends(get_db)):
 
     return {
         "jobs": counts,
+        "tasks": task_counts,
         "queue": {"length": queue.queue_length(r)},
         "workers": {
             "total": len(workers),

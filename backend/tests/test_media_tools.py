@@ -78,3 +78,57 @@ def test_run_ffmpeg_failure_raises(tmp_path):
 def test_storage_rejects_paths_outside_media_root(rel):
     with pytest.raises(storage.StoragePathError):
         storage.resolve(rel)
+
+
+def test_ffmpeg_error_retryability():
+    assert FFmpegError("killed", returncode=-9).retryable
+    assert not FFmpegError("bad input", returncode=1).retryable
+
+
+def test_segment_plan_covers_every_frame_once():
+    from fractions import Fraction
+
+    from rendergrid.services.planner import plan_segments
+
+    plan = plan_segments(1201, Fraction(30000, 1001), 4)
+    assert plan[0].start_frame == 0
+    assert sum(p.frame_count for p in plan) == 1201
+    for a, b in zip(plan, plan[1:]):
+        assert a.start_frame + a.frame_count == b.start_frame
+    assert plan[0].frame_count == 120  # round(4 * 29.97)
+
+
+def test_segments_encode_exact_frames_and_concat_losslessly(sample_video, tmp_path):
+    from fractions import Fraction
+
+    from rendergrid.media import ffmpeg as ff
+    from rendergrid.media.probe import count_video_frames, video_timing
+    from rendergrid.services.planner import plan_segments
+
+    timing = video_timing(sample_video)
+    assert timing.frames == 75 and timing.rate == Fraction(25) and timing.constant_frame_rate
+    params = CompressParams(crf=30, max_height=240)
+    names = []
+    for seg in plan_segments(timing.frames, timing.rate, 1):  # 25-frame segments
+        out = tmp_path / f"seg_{seg.seq:04d}.mp4"
+        cmd = ff.build_segment_cmd(sample_video, out, params, 1, seg.start_frame, seg.frame_count, timing.rate)
+        ff.run_ffmpeg(cmd, log_path=tmp_path / "ff.log", total_frames=seg.frame_count, poll_interval=0.1)
+        assert count_video_frames(out) == seg.frame_count
+        names.append(out.name)
+    audio = tmp_path / "audio.m4a"
+    ff.run_ffmpeg(ff.build_audio_cmd(sample_video, audio, params, 1), log_path=tmp_path / "ff.log", poll_interval=0.1)
+    ff.write_concat_list(tmp_path / "list.txt", names)
+    final = tmp_path / "final.mp4"
+    ff.run_ffmpeg(ff.build_assemble_cmd(tmp_path / "list.txt", audio, final), log_path=tmp_path / "ff.log",
+                  poll_interval=0.1)
+    info = probe(final)
+    assert count_video_frames(final) == 75
+    assert info.audio_codec == "aac" and info.height == 240
+    assert info.duration_s == pytest.approx(3.0, abs=0.1)
+
+
+def test_concat_list_rejects_unsafe_names(tmp_path):
+    from rendergrid.media.ffmpeg import write_concat_list
+
+    with pytest.raises(ValueError):
+        write_concat_list(tmp_path / "l.txt", ["seg'; rm -rf /.mp4"])

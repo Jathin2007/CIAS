@@ -29,12 +29,19 @@
 - [ ] Authentication / RBAC — scheduled for Phase 5 (all ports are localhost-only meanwhile)
 
 ## Phase 2 — Distributed execution
-- [ ] `tasks` table: segment work items with idempotency keys
-- [ ] Keyframe-aligned segmentation; per-segment encode with identical params
-- [ ] Parallel processing across worker containers (manual `--scale worker=N` before controller)
-- [ ] Ordered concat assembly + integrity check (duration, stream params, A/V sync)
-- [ ] Aggregate progress from segment completion
-- [ ] Retry with backoff, dead-letter state, checkpoint resume, cancel/pause/resume
+- [x] `tasks` table with `(job_id, kind, seq)` idempotency key; migration `0002` (Phase 1 data kept)
+- [x] Frame-exact segmentation by seeking (no pre-split); identical encoder params per segment
+- [x] Audio encoded once as its own task (no AAC gaps at joins)
+- [x] Parallel execution across real worker containers (`scripts/workers.sh 1–3`)
+- [x] Ordered lossless concat + mux; verification of per-segment and total frame counts, duration and audio
+- [x] Progress weighted by frames across tasks; per-task progress from FFmpeg's frame counter
+- [x] Retries with exponential backoff; transient vs deterministic failure classification
+- [x] Dead-letter list (`GET /tasks/dead`) and retry-from-checkpoint (`POST /jobs/{id}/retry`)
+- [x] Pause/resume at task boundaries; cancel kills running FFmpeg within ~1 s
+- [x] UI: execution mode selector, segment map, per-worker timeline with measured concurrency, task table, dead-letter view
+- [x] 37 pytest tests incl. two-worker segmented flow, lease expiry, dead-letter → retry, pause, cancel, VFR rejection
+- [x] Live: smoke test passes for both strategies on 3 worker containers
+- [ ] Measured single vs segmented comparison — see Phase 2 report (run on the 6 GB Docker VM)
 
 ## Phase 3 — Intelligent infrastructure
 - [ ] Controller service behind an allowlisting Docker socket proxy (RenderGrid-labelled resources only)

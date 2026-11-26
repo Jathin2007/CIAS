@@ -3,6 +3,7 @@
 import json
 import subprocess
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -49,6 +50,56 @@ def _float(v) -> float | None:
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+@dataclass
+class VideoTiming:
+    frames: int           # exact count of video packets (= frames)
+    rate: Fraction        # nominal frame rate (r_frame_rate)
+    avg_rate: Fraction | None
+
+    @property
+    def constant_frame_rate(self) -> bool:
+        if not self.avg_rate:
+            return False
+        # Allow tiny container rounding (e.g. 30000/1001 vs 2997/100).
+        return abs(float(self.rate) - float(self.avg_rate)) / float(self.rate) < 0.002
+
+
+def _fraction(rate: str | None) -> Fraction | None:
+    try:
+        f = Fraction(rate) if rate else None
+    except (ValueError, ZeroDivisionError):
+        return None
+    return f if f and f > 0 else None
+
+
+def video_timing(path: Path, timeout: int = 120) -> VideoTiming:
+    """Count video packets exactly (demux only, no decode) and read frame rates."""
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+        "-show_entries", "stream=nb_read_packets,r_frame_rate,avg_frame_rate",
+        "-print_format", "json", str(path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ProbeError("ffprobe packet count timed out") from exc
+    if proc.returncode != 0:
+        raise ProbeError(proc.stderr.strip()[-500:] or "ffprobe failed")
+    streams = json.loads(proc.stdout or "{}").get("streams") or []
+    if not streams:
+        raise ProbeError("no video stream")
+    s = streams[0]
+    rate = _fraction(s.get("r_frame_rate"))
+    frames = _int(s.get("nb_read_packets"))
+    if not rate or not frames:
+        raise ProbeError("could not determine frame rate or frame count")
+    return VideoTiming(frames=frames, rate=rate, avg_rate=_fraction(s.get("avg_frame_rate")))
+
+
+def count_video_frames(path: Path, timeout: int = 120) -> int:
+    return video_timing(path, timeout).frames
 
 
 def probe(path: Path, timeout: int = 30) -> ProbeResult:

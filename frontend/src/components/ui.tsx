@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import type { JobStatus } from "@/lib/api";
+import type { JobStatus, TaskStatus } from "@/lib/api";
 
 export function PageHeader({
   index,
@@ -49,8 +49,13 @@ export function Section({
   );
 }
 
-const STATUS_STYLE: Record<JobStatus | "idle" | "busy" | "stopping", { dot: string; text: string; label: string }> = {
+type AnyStatus = JobStatus | TaskStatus | "idle" | "busy" | "stopping";
+
+const STATUS_STYLE: Record<AnyStatus, { dot: string; text: string; label: string }> = {
+  pending: { dot: "border border-muted/50", text: "text-muted", label: "Pending" },
   queued: { dot: "bg-sand ring-1 ring-muted/40", text: "text-muted", label: "Queued" },
+  paused: { dot: "bg-espresso", text: "text-espresso", label: "Paused" },
+  dead: { dot: "bg-terracotta ring-2 ring-terracotta/25", text: "text-terracotta", label: "Dead" },
   running: { dot: "bg-ochre animate-pulse", text: "text-ochre", label: "Running" },
   completed: { dot: "bg-sage", text: "text-sage", label: "Completed" },
   failed: { dot: "bg-terracotta", text: "text-terracotta", label: "Failed" },

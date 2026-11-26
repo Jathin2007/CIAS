@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     job_timeout_seconds: int = 1800
     worker_heartbeat_seconds: int = 5
     worker_heartbeat_ttl: int = 15
-    reaper_interval_seconds: int = 15
+    reaper_interval_seconds: int = 5  # dispatcher/reaper tick (also releases retries after backoff)
 
     # Local AI (probed for availability only in Phase 1).
     ollama_url: str = "http://host.docker.internal:11434"

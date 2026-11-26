@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     func,
 )
@@ -19,8 +20,15 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from rendergrid.db import Base
 
-JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
-TERMINAL_STATUSES = ("completed", "failed", "cancelled")
+JOB_STATUSES = ("queued", "running", "paused", "completed", "failed", "cancelled")
+JOB_TERMINAL = ("completed", "failed", "cancelled")
+JOB_STRATEGIES = ("single", "segmented")
+
+# pending: waiting on dependencies · queued: claimable (once available_at passes)
+# dead: exhausted retries or failed deterministically (dead-letter)
+TASK_STATUSES = ("pending", "queued", "running", "completed", "dead", "cancelled")
+TASK_KINDS = ("transcode", "video_segment", "audio", "assemble")
+
 ASSET_KINDS = ("upload", "output")
 
 
@@ -45,6 +53,8 @@ class MediaAsset(Base):
     audio_codec: Mapped[str | None] = mapped_column(String(32))
     bit_rate: Mapped[int | None] = mapped_column(BigInteger)
     format_name: Mapped[str | None] = mapped_column(String(64))
+    # Exact count of video packets (frames); computed lazily for segment planning.
+    video_frames: Mapped[int | None] = mapped_column(Integer)
     probe: Mapped[dict] = mapped_column(JSONB, default=dict)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -52,12 +62,18 @@ class MediaAsset(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (CheckConstraint(f"status IN {JOB_STATUSES}", name="ck_job_status"),)
+    __table_args__ = (
+        CheckConstraint(f"status IN {JOB_STATUSES}", name="ck_job_status"),
+        CheckConstraint(f"strategy IN {JOB_STRATEGIES}", name="ck_job_strategy"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     type: Mapped[str] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
+    strategy: Mapped[str] = mapped_column(String(16), default="single", server_default="single")
     params: Mapped[dict] = mapped_column(JSONB, default=dict)
+    segment_seconds: Mapped[int | None] = mapped_column(Integer)
+    total_frames: Mapped[int | None] = mapped_column(Integer)
 
     input_asset_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("media_assets.id", ondelete="CASCADE"), index=True
@@ -66,12 +82,7 @@ class Job(Base):
         ForeignKey("media_assets.id", ondelete="SET NULL")
     )
 
-    progress: Mapped[float] = mapped_column(Float, default=0.0)
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
-    worker_id: Mapped[str | None] = mapped_column(String(128))
-    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -84,6 +95,50 @@ class Job(Base):
     events: Mapped[list["JobEvent"]] = relationship(
         back_populates="job", order_by="JobEvent.id", cascade="all, delete-orphan", passive_deletes=True
     )
+    tasks: Mapped[list["Task"]] = relationship(
+        back_populates="job", order_by="[Task.kind, Task.seq]", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class Task(Base):
+    """A unit of work executed by exactly one worker at a time.
+
+    (job_id, kind, seq) is the idempotency key: re-planning or duplicate
+    dispatch can never create or run the same piece of work twice.
+    """
+
+    __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint(f"status IN {TASK_STATUSES}", name="ck_task_status"),
+        CheckConstraint(f"kind IN {TASK_KINDS}", name="ck_task_kind"),
+        UniqueConstraint("job_id", "kind", "seq", name="uq_task_job_kind_seq"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
+    params: Mapped[dict] = mapped_column(JSONB, default=dict)
+    weight: Mapped[float] = mapped_column(Float, default=1.0)  # share of job progress
+
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    worker_id: Mapped[str | None] = mapped_column(String(128))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    error: Mapped[str | None] = mapped_column(Text)
+
+    output_path: Mapped[str | None] = mapped_column(String(512))
+    output_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    output_frames: Mapped[int | None] = mapped_column(Integer)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    job: Mapped[Job] = relationship(back_populates="tasks")
 
 
 class JobEvent(Base):

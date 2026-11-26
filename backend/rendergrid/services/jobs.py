@@ -1,20 +1,48 @@
-"""Job lifecycle: creation, cancellation, claiming, completion and lease recovery.
+"""Job and task lifecycle.
 
-State transitions are guarded by conditional UPDATEs so that concurrent actors
-(API, multiple workers, the reaper) cannot clobber each other.
+A job is a container of tasks. Workers only ever execute tasks. Every state
+transition is a conditional UPDATE so concurrent actors (API, several workers,
+the dispatcher) cannot clobber each other:
+
+  task:  pending ──deps done──► queued ──claim──► running ──► completed
+                                  ▲                  │
+                                  └── retry (backoff)┤ transient failure / lease expiry
+                                                     └──► dead  (deterministic failure or retries exhausted)
+  job:   queued ─► running ⇄ paused ─► completed | failed | cancelled
+
+Checkpointing: completed tasks keep their outputs on the media volume, so a
+retried or resumed job only re-runs work that had not finished.
 """
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import redis
-from sqlalchemy import and_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, exists, func, select, update
+from sqlalchemy.orm import Session, aliased
 
 from rendergrid import queue
 from rendergrid.config import get_settings
-from rendergrid.models import Job, JobEvent, MediaAsset
-from rendergrid.schemas import JobCreate
+from rendergrid.media.probe import ProbeError, video_timing
+from rendergrid.models import Job, JobEvent, MediaAsset, Task
+from rendergrid.schemas import JobCreate, TaskCounts
+from rendergrid.services.planner import ASSEMBLE_WEIGHT_SHARE, AUDIO_WEIGHT_SHARE, plan_segments
+
+log = logging.getLogger(__name__)
+
+ACTIVE_JOB = ("queued", "running")
+OPEN_TASK = ("pending", "queued", "running")
+DEPENDENCY_KINDS = ("video_segment", "audio")
+
+
+class JobRejected(Exception):
+    pass
+
+
+class InvalidTransition(Exception):
+    pass
 
 
 def now() -> datetime:
@@ -25,145 +53,343 @@ def add_event(db: Session, job_id: uuid.UUID, kind: str, message: str, **data) -
     db.add(JobEvent(job_id=job_id, kind=kind, message=message, data=data))
 
 
-def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset) -> Job:
-    job = Job(
-        type=payload.type,
-        status="queued",
-        params=payload.params.model_dump(),
-        input_asset_id=asset.id,
-        max_attempts=get_settings().job_max_attempts,
-    )
+def backoff_seconds(attempts: int) -> int:
+    return min(60, 2 ** max(1, attempts))
+
+
+# ---- creation -----------------------------------------------------------------
+
+def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset, source: Path) -> Job:
+    settings = get_settings()
+    job = Job(type=payload.type, status="queued", strategy=payload.strategy,
+              params=payload.params.model_dump(), input_asset_id=asset.id)
     db.add(job)
     db.flush()
-    add_event(db, job.id, "created", f"Compression job created for {asset.original_filename}",
-              params=job.params)
+
+    if payload.strategy == "single":
+        db.add(Task(job_id=job.id, kind="transcode", seq=0, status="queued", weight=1.0,
+                    max_attempts=settings.job_max_attempts))
+        summary = "single-pass transcode on one worker"
+    else:
+        try:
+            timing = video_timing(source)
+        except ProbeError as exc:
+            raise JobRejected(f"Could not read frame timing for segmentation: {exc}") from exc
+        if not timing.constant_frame_rate:
+            raise JobRejected("Source has a variable frame rate; frame-exact segmentation is not "
+                              "supported for it. Use the single-worker strategy.")
+        asset.video_frames = timing.frames
+        job.segment_seconds = payload.segment_seconds
+        job.total_frames = timing.frames
+        segments = plan_segments(timing.frames, timing.rate, payload.segment_seconds)
+        rate = f"{timing.rate.numerator}/{timing.rate.denominator}"
+        for seg in segments:
+            db.add(Task(job_id=job.id, kind="video_segment", seq=seg.seq, status="queued",
+                        weight=float(seg.frame_count), max_attempts=settings.job_max_attempts,
+                        params={"start_frame": seg.start_frame, "frame_count": seg.frame_count, "rate": rate}))
+        if asset.audio_codec:
+            db.add(Task(job_id=job.id, kind="audio", seq=0, status="queued",
+                        weight=max(1.0, timing.frames * AUDIO_WEIGHT_SHARE), max_attempts=settings.job_max_attempts))
+        db.add(Task(job_id=job.id, kind="assemble", seq=0, status="pending",
+                    weight=max(1.0, timing.frames * ASSEMBLE_WEIGHT_SHARE), max_attempts=settings.job_max_attempts,
+                    params={"segments": len(segments), "total_frames": timing.frames,
+                            "has_audio": bool(asset.audio_codec)}))
+        summary = (f"{len(segments)} segments of ~{payload.segment_seconds}s ({timing.frames} frames)"
+                   f"{' + audio' if asset.audio_codec else ''} + assembly")
+
+    add_event(db, job.id, "created", f"Job created for {asset.original_filename}: {summary}",
+              params=job.params, strategy=job.strategy)
     db.commit()
-    # Enqueue only after commit so a worker can never see a job that isn't persisted.
-    queue.enqueue(r, str(job.id))
+    # Dispatch only after commit so a worker never sees an uncommitted task.
+    dispatch_ready(db, r, job.id)
     db.refresh(job)
     return job
+
+
+def dispatch_ready(db: Session, r: redis.Redis, job_id: uuid.UUID | None = None) -> list[str]:
+    """Push due, queued tasks of active jobs that are not already in the Redis queue."""
+    stmt = (select(Task.id).join(Job, Job.id == Task.job_id)
+            .where(Task.status == "queued", Task.available_at <= now(), Job.status.in_(ACTIVE_JOB))
+            .order_by(Job.created_at, Task.kind.desc(), Task.seq))
+    if job_id is not None:
+        stmt = stmt.where(Task.job_id == job_id)
+    pushed = []
+    for tid in db.scalars(stmt):
+        if not queue.is_queued(r, str(tid)):
+            queue.enqueue(r, str(tid))
+            pushed.append(str(tid))
+    return pushed
+
+
+# ---- user actions ---------------------------------------------------------------
+
+def _close_open_tasks(db: Session, job_id: uuid.UUID, status: str = "cancelled") -> int:
+    res = db.execute(update(Task).where(Task.job_id == job_id, Task.status.in_(OPEN_TASK))
+                     .values(status=status, finished_at=now(), lease_expires_at=None))
+    return res.rowcount
 
 
 def request_cancel(db: Session, job: Job) -> Job:
-    if job.status in ("completed", "failed", "cancelled"):
-        return job
-    # A queued job is cancelled immediately; a running job is flagged and the
-    # worker terminates FFmpeg on its next poll.
-    res = db.execute(
-        update(Job).where(Job.id == job.id, Job.status == "queued")
-        .values(status="cancelled", cancel_requested=True, finished_at=now())
-    )
+    res = db.execute(update(Job).where(Job.id == job.id, Job.status.in_(("queued", "running", "paused")))
+                     .values(status="cancelled", cancel_requested=True, finished_at=now()))
     if res.rowcount:
-        add_event(db, job.id, "cancelled", "Cancelled before processing started")
-    else:
-        db.execute(update(Job).where(Job.id == job.id, Job.status == "running")
-                   .values(cancel_requested=True))
-        add_event(db, job.id, "cancel_requested", "Cancellation requested; stopping FFmpeg")
+        n = _close_open_tasks(db, job.id)
+        add_event(db, job.id, "cancelled", f"Cancelled by user; {n} unfinished task(s) stopped")
     db.commit()
     db.refresh(job)
     return job
 
 
-# ---- worker-side transitions ---------------------------------------------
+def pause(db: Session, job: Job) -> Job:
+    res = db.execute(update(Job).where(Job.id == job.id, Job.status.in_(ACTIVE_JOB)).values(status="paused"))
+    if not res.rowcount:
+        raise InvalidTransition(f"Cannot pause a {job.status} job")
+    add_event(db, job.id, "paused", "Paused: running tasks finish their current unit; no new tasks start")
+    db.commit()
+    db.refresh(job)
+    return job
 
-def claim(db: Session, job_id: uuid.UUID, worker_id: str) -> Job | None:
+
+def resume(db: Session, r: redis.Redis, job: Job) -> Job:
+    res = db.execute(update(Job).where(Job.id == job.id, Job.status == "paused").values(status="running"))
+    if not res.rowcount:
+        raise InvalidTransition(f"Cannot resume a {job.status} job")
+    add_event(db, job.id, "resumed", "Resumed")
+    db.commit()
+    _promote_assemble(db, r, job.id)
+    dispatch_ready(db, r, job.id)
+    db.refresh(job)
+    return job
+
+
+def retry_job(db: Session, r: redis.Redis, job: Job) -> Job:
+    """Resume a failed job from its checkpoint: completed tasks are kept, dead and
+    cancelled tasks get a fresh attempt budget."""
+    res = db.execute(update(Job).where(Job.id == job.id, Job.status == "failed")
+                     .values(status="running", error=None, finished_at=None))
+    if not res.rowcount:
+        raise InvalidTransition(f"Only failed jobs can be retried (job is {job.status})")
+    reset = db.execute(update(Task).where(Task.job_id == job.id, Task.status.in_(("dead", "cancelled")))
+                       .values(status="queued", attempts=0, error=None, progress=0.0, worker_id=None,
+                               available_at=now(), finished_at=None))
+    db.execute(update(Task).where(Task.job_id == job.id, Task.kind == "assemble", Task.status == "queued")
+               .values(status="pending"))
+    kept = db.scalar(select(func.count()).where(Task.job_id == job.id, Task.status == "completed"))
+    add_event(db, job.id, "retried", f"Retried from checkpoint: {reset.rowcount} task(s) requeued, "
+                                     f"{kept} completed task(s) kept")
+    db.commit()
+    _promote_assemble(db, r, job.id)
+    dispatch_ready(db, r, job.id)
+    db.refresh(job)
+    return job
+
+
+# ---- worker-side transitions -------------------------------------------------------
+
+def claim(db: Session, task_id: uuid.UUID, worker_id: str) -> Task | None:
     lease = get_settings().job_lease_seconds
     row = db.execute(
-        update(Job)
-        .where(Job.id == job_id, Job.status == "queued", Job.cancel_requested.is_(False))
-        .values(status="running", worker_id=worker_id, attempts=Job.attempts + 1,
-                started_at=now(), lease_expires_at=now() + timedelta(seconds=lease),
-                progress=0.0, error=None)
-        .returning(Job.id)
+        update(Task)
+        .where(Task.id == task_id, Task.status == "queued", Task.available_at <= now(),
+               Job.id == Task.job_id, Job.status.in_(ACTIVE_JOB), Job.cancel_requested.is_(False))
+        .values(status="running", worker_id=worker_id, attempts=Task.attempts + 1, started_at=now(),
+                lease_expires_at=now() + timedelta(seconds=lease), progress=0.0, error=None)
+        .returning(Task.job_id)
     ).first()
     if row is None:
         db.rollback()
         return None
-    job = db.get(Job, job_id)
-    add_event(db, job_id, "claimed", f"Claimed by worker {worker_id} (attempt {job.attempts})",
-              worker_id=worker_id, attempt=job.attempts)
+    db.execute(update(Job).where(Job.id == row.job_id, Job.status == "queued")
+               .values(status="running", started_at=now()))
     db.commit()
-    return job
+    return db.get(Task, task_id)
 
 
-def _owned(job_id: uuid.UUID, worker_id: str):
-    return and_(Job.id == job_id, Job.worker_id == worker_id, Job.status == "running")
+def _owned(task_id: uuid.UUID, worker_id: str):
+    return and_(Task.id == task_id, Task.worker_id == worker_id, Task.status == "running")
 
 
-def extend_lease(db: Session, job_id: uuid.UUID, worker_id: str) -> bool:
+def extend_lease(db: Session, task_id: uuid.UUID, worker_id: str) -> bool:
     lease = get_settings().job_lease_seconds
-    res = db.execute(update(Job).where(_owned(job_id, worker_id))
+    res = db.execute(update(Task).where(_owned(task_id, worker_id))
                      .values(lease_expires_at=now() + timedelta(seconds=lease)))
     db.commit()
     return bool(res.rowcount)
 
 
-def set_progress(db: Session, job_id: uuid.UUID, worker_id: str, progress: float) -> None:
-    db.execute(update(Job).where(_owned(job_id, worker_id)).values(progress=progress))
+def set_progress(db: Session, task_id: uuid.UUID, worker_id: str, progress: float) -> None:
+    db.execute(update(Task).where(_owned(task_id, worker_id)).values(progress=progress))
     db.commit()
 
 
-def cancel_requested(db: Session, job_id: uuid.UUID) -> bool:
-    return bool(db.scalar(select(Job.cancel_requested).where(Job.id == job_id)))
+def job_should_stop(db: Session, job_id: uuid.UUID) -> bool:
+    row = db.execute(select(Job.status, Job.cancel_requested).where(Job.id == job_id)).first()
+    return row is None or row.cancel_requested or row.status in ("failed", "cancelled")
 
 
-def finish(db: Session, job_id: uuid.UUID, worker_id: str, status: str, *, error: str | None = None,
-           output_asset: MediaAsset | None = None, event: tuple[str, str, dict] | None = None) -> bool:
-    """Write a terminal state — only if this worker still owns the job (fencing)."""
-    values = dict(status=status, finished_at=now(), lease_expires_at=None, error=error)
-    if status == "completed":
-        values["progress"] = 1.0
+def complete_task(db: Session, r: redis.Redis, task: Task, worker_id: str, *, output_path: str | None,
+                  output_bytes: int | None, output_frames: int | None = None,
+                  output_asset: MediaAsset | None = None, message: str = "") -> bool:
+    """Record a finished task (fenced on ownership). Finishing the final task completes the job."""
     if output_asset is not None:
         db.add(output_asset)
         db.flush()
-        values["output_asset_id"] = output_asset.id
-    res = db.execute(update(Job).where(_owned(job_id, worker_id)).values(**values))
+    res = db.execute(update(Task).where(_owned(task.id, worker_id)).values(
+        status="completed", progress=1.0, finished_at=now(), lease_expires_at=None,
+        output_path=output_path, output_bytes=output_bytes, output_frames=output_frames))
     if not res.rowcount:
         db.rollback()
         return False
-    if event:
-        kind, msg, data = event
-        add_event(db, job_id, kind, msg, **data)
+    if task.kind in ("transcode", "assemble"):
+        done = db.execute(update(Job).where(Job.id == task.job_id, Job.status.in_(("running", "paused")))
+                          .values(status="completed", finished_at=now(),
+                                  output_asset_id=output_asset.id if output_asset else None))
+        if not done.rowcount:
+            # Job was cancelled/failed meanwhile: keep the task record, drop the output asset.
+            db.rollback()
+            return False
+        add_event(db, task.job_id, "completed", message or "Job completed; output verified")
     db.commit()
+    if task.kind in DEPENDENCY_KINDS:
+        _promote_assemble(db, r, task.job_id)
     return True
 
 
-# ---- recovery --------------------------------------------------------------
-
-def reap(db: Session, r: redis.Redis, stale_queued_after_s: int = 60) -> dict:
-    """Recover jobs whose worker lease expired, and re-dispatch queued jobs
-    missing from Redis. Safe to run concurrently (guarded updates)."""
-    requeued, failed, redispatched = [], [], []
-    expired = db.scalars(select(Job).where(Job.status == "running", Job.lease_expires_at < now()))
-    for job in list(expired):
-        dead_worker = job.worker_id
-        if job.attempts >= job.max_attempts:
-            res = db.execute(update(Job).where(Job.id == job.id, Job.status == "running",
-                                               Job.lease_expires_at < now())
-                             .values(status="failed", finished_at=now(), lease_expires_at=None,
-                                     error=f"Lease expired on attempt {job.attempts}/{job.max_attempts}; "
-                                           f"giving up (last worker {dead_worker})"))
-            if res.rowcount:
-                add_event(db, job.id, "failed", "Exceeded max attempts after worker lease expiry",
-                          worker_id=dead_worker)
-                failed.append(str(job.id))
-        else:
-            res = db.execute(update(Job).where(Job.id == job.id, Job.status == "running",
-                                               Job.lease_expires_at < now())
-                             .values(status="queued", worker_id=None, lease_expires_at=None,
-                                     queued_at=now(), progress=0.0))
-            if res.rowcount:
-                add_event(db, job.id, "requeued",
-                          f"Worker {dead_worker} stopped renewing its lease; job requeued",
-                          worker_id=dead_worker)
-                requeued.append(str(job.id))
+def fail_task(db: Session, task: Task, worker_id: str, error: str, *, retryable: bool) -> str | None:
+    """Retry with backoff if allowed, else dead-letter the task and fail the job.
+    Returns the new task status, or None if this worker no longer owns the task."""
+    error = error[:2000]
+    if retryable and task.attempts < task.max_attempts:
+        delay = backoff_seconds(task.attempts)
+        res = db.execute(update(Task).where(_owned(task.id, worker_id)).values(
+            status="queued", worker_id=None, lease_expires_at=None, progress=0.0, error=error,
+            available_at=now() + timedelta(seconds=delay)))
+        if not res.rowcount:
+            db.rollback()
+            return None
+        add_event(db, task.job_id, "task_retry",
+                  f"{_label(task)} failed (attempt {task.attempts}/{task.max_attempts}); retrying in {delay}s",
+                  task_id=str(task.id), error=error[:300])
+        db.commit()
+        return "queued"
+    res = db.execute(update(Task).where(_owned(task.id, worker_id)).values(
+        status="dead", finished_at=now(), lease_expires_at=None, error=error))
+    if not res.rowcount:
+        db.rollback()
+        return None
+    _fail_job(db, task, error, "deterministic error" if not retryable else "retries exhausted")
     db.commit()
-    for jid in requeued:
-        queue.enqueue(r, jid)
+    return "dead"
 
-    cutoff = now() - timedelta(seconds=stale_queued_after_s)
-    for job in db.scalars(select(Job).where(Job.status == "queued", Job.queued_at < cutoff)):
-        if not queue.is_queued(r, str(job.id)):
-            queue.enqueue(r, str(job.id))
-            redispatched.append(str(job.id))
-    return {"requeued": requeued, "failed": failed, "redispatched": redispatched}
+
+def _fail_job(db: Session, task: Task, error: str, why: str) -> None:
+    add_event(db, task.job_id, "task_dead", f"{_label(task)} moved to dead-letter ({why})",
+              task_id=str(task.id), error=error[:500])
+    res = db.execute(update(Job).where(Job.id == task.job_id, Job.status.in_(("queued", "running", "paused")))
+                     .values(status="failed", finished_at=now(), error=f"{_label(task)}: {error}"[:2000]))
+    if res.rowcount:
+        n = _close_open_tasks(db, task.job_id)
+        add_event(db, task.job_id, "failed",
+                  f"Job failed; {n} unfinished task(s) stopped. Completed tasks are kept for retry.")
+
+
+def _label(task: Task) -> str:
+    return {"video_segment": f"Segment {task.seq}", "audio": "Audio track",
+            "assemble": "Assembly", "transcode": "Transcode"}.get(task.kind, task.kind)
+
+
+def _promote_assemble(db: Session, r: redis.Redis, job_id: uuid.UUID) -> bool:
+    """Queue the assembly task once every segment and the audio task have completed.
+    Concurrent callers are safe: only one UPDATE can move it out of 'pending'."""
+    dep = aliased(Task)
+    unfinished = exists().where(dep.job_id == job_id, dep.kind.in_(DEPENDENCY_KINDS), dep.status != "completed")
+    row = db.execute(update(Task).where(Task.job_id == job_id, Task.kind == "assemble",
+                                        Task.status == "pending", ~unfinished)
+                     .values(status="queued", available_at=now()).returning(Task.id)).first()
+    db.commit()
+    if row is None:
+        return False
+    if db.scalar(select(Job.status).where(Job.id == job_id)) in ACTIVE_JOB:
+        queue.enqueue(r, str(row.id))
+    return True
+
+
+# ---- recovery / dispatch loop ---------------------------------------------------------
+
+def reap(db: Session, r: redis.Redis) -> dict:
+    """Run by one worker at a time (Redis lock): recover tasks whose worker stopped
+    renewing its lease, queue ready assemblies, and (re)dispatch due tasks."""
+    requeued, dead = [], []
+    for task in list(db.scalars(select(Task).where(Task.status == "running", Task.lease_expires_at < now()))):
+        stale = task.worker_id
+        cond = and_(Task.id == task.id, Task.status == "running", Task.lease_expires_at < now())
+        if task.attempts < task.max_attempts:
+            delay = backoff_seconds(task.attempts)
+            res = db.execute(update(Task).where(cond).values(
+                status="queued", worker_id=None, lease_expires_at=None, progress=0.0,
+                available_at=now() + timedelta(seconds=delay),
+                error=f"Worker {stale} stopped renewing its lease"))
+            if res.rowcount:
+                add_event(db, task.job_id, "task_requeued",
+                          f"{_label(task)}: worker {stale} stopped renewing its lease; requeued "
+                          f"(attempt {task.attempts}/{task.max_attempts}, retry in {delay}s)",
+                          task_id=str(task.id), worker_id=stale)
+                requeued.append(str(task.id))
+        else:
+            msg = f"Lease expired on final attempt {task.attempts}/{task.max_attempts} (worker {stale})"
+            res = db.execute(update(Task).where(cond).values(
+                status="dead", finished_at=now(), lease_expires_at=None, error=msg))
+            if res.rowcount:
+                _fail_job(db, task, msg, "retries exhausted")
+                dead.append(str(task.id))
+        db.commit()
+
+    promoted = []
+    for (job_id,) in db.execute(select(Task.job_id).where(Task.kind == "assemble", Task.status == "pending")).all():
+        if _promote_assemble(db, r, job_id):
+            promoted.append(str(job_id))
+    dispatched = dispatch_ready(db, r)
+    return {"requeued": requeued, "dead": dead, "assembly_queued": promoted, "dispatched": dispatched}
+
+
+# ---- read models -------------------------------------------------------------------
+
+def job_stats(db: Session, job_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
+    """Progress (weighted by task cost), task counts, and workers involved — per job."""
+    if not job_ids:
+        return {}
+    eff = case((Task.status == "completed", 1.0), else_=Task.progress)
+    out: dict[uuid.UUID, dict] = {}
+    for job_id, num, den in db.execute(
+        select(Task.job_id, func.sum(Task.weight * eff), func.sum(Task.weight))
+        .where(Task.job_id.in_(job_ids)).group_by(Task.job_id)
+    ):
+        out[job_id] = {"progress": float(num / den) if den else 0.0, "counts": TaskCounts(), "workers": []}
+    for job_id, status, n in db.execute(
+        select(Task.job_id, Task.status, func.count()).where(Task.job_id.in_(job_ids))
+        .group_by(Task.job_id, Task.status)
+    ):
+        c = out[job_id]["counts"]
+        setattr(c, status, n)
+        c.total += n
+    for job_id, worker in db.execute(
+        select(Task.job_id, Task.worker_id).where(Task.job_id.in_(job_ids), Task.worker_id.is_not(None))
+        .distinct()
+    ):
+        out[job_id]["workers"].append(worker)
+    return out
+
+
+def with_stats(job, stats: dict) -> dict:
+    """Merge computed stats into a serialisable job representation."""
+    s = stats.get(job.id)
+    data = {c: getattr(job, c) for c in (
+        "id", "type", "status", "strategy", "segment_seconds", "total_frames", "params", "cancel_requested",
+        "error", "input_asset_id", "output_asset_id", "created_at", "started_at", "finished_at",
+        "input_asset", "output_asset")}
+    if s:
+        data.update(progress=1.0 if job.status == "completed" else round(s["progress"], 4),
+                    task_counts=s["counts"], workers=sorted(s["workers"]))
+    else:  # Phase 1 jobs created before tasks existed
+        data.update(progress=1.0 if job.status == "completed" else 0.0)
+    return data

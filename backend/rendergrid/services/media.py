@@ -95,8 +95,8 @@ def delete_asset(db: Session, asset: MediaAsset) -> None:
     jobs = []
     if asset.kind == "upload":
         jobs = list(db.scalars(select(Job).where(Job.input_asset_id == asset.id)))
-        if any(j.status in ("queued", "running") for j in jobs):
-            raise MediaInUse("A queued or running job uses this file. Cancel it first.")
+        if any(j.status in ("queued", "running", "paused") for j in jobs):
+            raise MediaInUse("A queued, running or paused job uses this file. Cancel it first.")
     else:
         owner = db.scalar(select(Job).where(Job.output_asset_id == asset.id))
         if owner is not None:

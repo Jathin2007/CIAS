@@ -28,10 +28,11 @@ ASSET=$(echo "$UP" | json "d['id']")
 [[ "$(echo "$UP" | json "d['sha256']")" == "$(shasum -a 256 "$VIDEO" | cut -d' ' -f1)" ]] \
   && pass "upload stored, checksum matches ($ASSET)" || fail "checksum mismatch"
 
+STRATEGY="${SMOKE_STRATEGY:-single}"
 JOB=$(curl -fsS -H 'Content-Type: application/json' \
-  -d "{\"input_asset_id\":\"$ASSET\",\"params\":{\"crf\":30,\"preset\":\"veryfast\",\"max_height\":480}}" \
+  -d "{\"input_asset_id\":\"$ASSET\",\"strategy\":\"$STRATEGY\",\"segment_seconds\":2,\"params\":{\"crf\":30,\"preset\":\"veryfast\",\"max_height\":480}}" \
   "$API/jobs" | json "d['id']")
-pass "job queued ($JOB)"
+pass "$STRATEGY job queued ($JOB)"
 
 for _ in $(seq 1 180); do
   STATE=$(curl -fsS "$API/jobs/$JOB")
@@ -41,11 +42,16 @@ for _ in $(seq 1 180); do
 done
 [[ "$STATUS" == completed ]] || fail "job ended as $STATUS: $(echo "$STATE" | json "d['error']")"
 OUT=$(echo "$STATE" | json "d['output_asset']['id']")
-pass "job completed by $(echo "$STATE" | json "d['worker_id']")"
+pass "job completed: $(echo "$STATE" | json "f\"{len(d['tasks'])} task(s) on {len(d['workers'])} worker(s)\"")"
 
 curl -fsS -o "$WORK/out.mp4" "$API/media/$OUT/content?download=true"
 H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$WORK/out.mp4")
 [[ "$H" == 480 ]] && pass "downloaded output is a valid 480p video" || fail "unexpected output height $H"
+SRC_F=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$VIDEO")
+OUT_F=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$WORK/out.mp4")
+[[ "$SRC_F" == "$OUT_F" ]] && pass "frame count preserved ($OUT_F frames)" || fail "frame count $OUT_F != source $SRC_F"
+ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$WORK/out.mp4" | grep -q aac \
+  && pass "audio track present" || fail "audio track missing"
 IN_B=$(stat -f%z "$VIDEO"); OUT_B=$(stat -f%z "$WORK/out.mp4")
 python3 -c "print(f'  size {${IN_B}/1e6:.2f} MB -> {${OUT_B}/1e6:.2f} MB ({(1-${OUT_B}/${IN_B})*100:.1f}% smaller)')"
 

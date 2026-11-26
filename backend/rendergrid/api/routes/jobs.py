@@ -9,13 +9,13 @@ from sqlalchemy.orm import Session, selectinload
 from rendergrid import queue, storage
 from rendergrid.db import get_db
 from rendergrid.media.ffmpeg import tail
-from rendergrid.models import Job, MediaAsset
-from rendergrid.schemas import JobCreate, JobDetail, JobOut
-from rendergrid.services import jobs as job_svc
+from rendergrid.models import Job, MediaAsset, Task
+from rendergrid.schemas import DeadTaskOut, JobCreate, JobDetail, JobOut
+from rendergrid.services import jobs as svc
 
-router = APIRouter(prefix="/jobs", tags=["jobs"])
+router = APIRouter(tags=["jobs"])
 
-Status = Literal["queued", "running", "completed", "failed", "cancelled"]
+Status = Literal["queued", "running", "paused", "completed", "failed", "cancelled"]
 
 
 def get_job(db: Session, job_id: uuid.UUID) -> Job:
@@ -25,15 +25,26 @@ def get_job(db: Session, job_id: uuid.UUID) -> Job:
     return job
 
 
-@router.post("", response_model=JobOut, status_code=201)
+def detail(db: Session, job: Job) -> JobDetail:
+    db.refresh(job)
+    data = svc.with_stats(job, svc.job_stats(db, [job.id]))
+    return JobDetail.model_validate({**data, "events": job.events, "tasks": job.tasks})
+
+
+@router.post("/jobs", response_model=JobOut, status_code=201)
 def create_job(payload: JobCreate, db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, payload.input_asset_id)
     if asset is None or asset.kind != "upload":
         raise HTTPException(422, "input_asset_id must reference an uploaded file")
-    return job_svc.create_job(db, queue.get_redis(), payload, asset)
+    try:
+        job = svc.create_job(db, queue.get_redis(), payload, asset, storage.resolve(asset.stored_path))
+    except svc.JobRejected as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from exc
+    return JobOut.model_validate(svc.with_stats(job, svc.job_stats(db, [job.id])))
 
 
-@router.get("", response_model=list[JobOut])
+@router.get("/jobs", response_model=list[JobOut])
 def list_jobs(status: Status | None = None, input_asset_id: uuid.UUID | None = None,
               limit: int = 100, db: Session = Depends(get_db)):
     stmt = (select(Job).options(selectinload(Job.input_asset), selectinload(Job.output_asset))
@@ -42,23 +53,55 @@ def list_jobs(status: Status | None = None, input_asset_id: uuid.UUID | None = N
         stmt = stmt.where(Job.status == status)
     if input_asset_id:
         stmt = stmt.where(Job.input_asset_id == input_asset_id)
-    return list(db.scalars(stmt))
+    jobs = list(db.scalars(stmt))
+    stats = svc.job_stats(db, [j.id for j in jobs])
+    return [JobOut.model_validate(svc.with_stats(j, stats)) for j in jobs]
 
 
-@router.get("/{job_id}", response_model=JobDetail)
+@router.get("/jobs/{job_id}", response_model=JobDetail)
 def job_detail(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    return get_job(db, job_id)
+    return detail(db, get_job(db, job_id))
 
 
-@router.post("/{job_id}/cancel", response_model=JobOut)
+@router.post("/jobs/{job_id}/cancel", response_model=JobDetail)
 def cancel_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    return job_svc.request_cancel(db, get_job(db, job_id))
+    return detail(db, svc.request_cancel(db, get_job(db, job_id)))
 
 
-@router.get("/{job_id}/log", response_class=PlainTextResponse)
+def _transition(fn, db: Session, job: Job, *args):
+    try:
+        return detail(db, fn(db, *args, job) if args else fn(db, job))
+    except svc.InvalidTransition as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/jobs/{job_id}/pause", response_model=JobDetail)
+def pause_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+    return _transition(svc.pause, db, get_job(db, job_id))
+
+
+@router.post("/jobs/{job_id}/resume", response_model=JobDetail)
+def resume_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+    return _transition(svc.resume, db, get_job(db, job_id), queue.get_redis())
+
+
+@router.post("/jobs/{job_id}/retry", response_model=JobDetail)
+def retry_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Retry a failed job from its checkpoint (completed tasks are reused)."""
+    return _transition(svc.retry_job, db, get_job(db, job_id), queue.get_redis())
+
+
+@router.get("/jobs/{job_id}/log", response_class=PlainTextResponse)
 def job_log(job_id: uuid.UUID, lines: int = 200, db: Session = Depends(get_db)):
     get_job(db, job_id)
     path = storage.resolve(f"{storage.job_dir_rel(str(job_id))}/ffmpeg.log")
     if not path.is_file():
         return ""
     return tail(path, min(max(lines, 1), 1000))
+
+
+@router.get("/tasks/dead", response_model=list[DeadTaskOut], tags=["tasks"])
+def dead_letter(limit: int = 100, db: Session = Depends(get_db)):
+    """Dead-letter queue: tasks that failed deterministically or exhausted their retries."""
+    stmt = select(Task).where(Task.status == "dead").order_by(Task.finished_at.desc()).limit(min(max(limit, 1), 500))
+    return list(db.scalars(stmt))

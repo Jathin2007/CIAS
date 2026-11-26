@@ -1,7 +1,10 @@
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8100").replace(/\/$/, "");
 const V1 = `${API_URL}/api/v1`;
 
-export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type JobStatus = "queued" | "running" | "paused" | "completed" | "failed" | "cancelled";
+export type TaskStatus = "pending" | "queued" | "running" | "completed" | "dead" | "cancelled";
+export type TaskKind = "transcode" | "video_segment" | "audio" | "assemble";
+export type Strategy = "single" | "segmented";
 
 export interface Media {
   id: string;
@@ -18,6 +21,7 @@ export interface Media {
   audio_codec: string | null;
   bit_rate: number | null;
   format_name: string | null;
+  video_frames?: number | null;
   created_at: string;
   probe?: Record<string, unknown>;
 }
@@ -37,16 +41,44 @@ export interface JobEvent {
   data: Record<string, unknown>;
 }
 
+export interface Task {
+  id: string;
+  kind: TaskKind;
+  seq: number;
+  status: TaskStatus;
+  params: { start_frame?: number; frame_count?: number; rate?: string; segments?: number; total_frames?: number };
+  weight: number;
+  progress: number;
+  attempts: number;
+  max_attempts: number;
+  worker_id: string | null;
+  error: string | null;
+  available_at: string;
+  output_bytes: number | null;
+  output_frames: number | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface DeadTask extends Task {
+  job_id: string;
+}
+
+export type TaskCounts = Record<TaskStatus | "total", number>;
+
 export interface Job {
   id: string;
   type: string;
   status: JobStatus;
+  strategy: Strategy;
+  segment_seconds: number | null;
+  total_frames: number | null;
   params: CompressParams;
   progress: number;
-  attempts: number;
-  max_attempts: number;
+  task_counts: TaskCounts;
+  workers: string[];
   cancel_requested: boolean;
-  worker_id: string | null;
   error: string | null;
   input_asset_id: string;
   output_asset_id: string | null;
@@ -59,15 +91,18 @@ export interface Job {
 
 export interface JobDetail extends Job {
   events: JobEvent[];
+  tasks: Task[];
 }
 
 export interface WorkerInfo {
   id: string;
   hostname: string;
   state: "idle" | "busy" | "stopping";
+  current_task: string;
+  current_kind: TaskKind | "";
   current_job: string;
-  jobs_completed: string;
-  jobs_failed: string;
+  tasks_completed: string;
+  tasks_failed: string;
   ffmpeg_threads: string;
   started_at: string;
   last_seen: string;
@@ -76,6 +111,7 @@ export interface WorkerInfo {
 
 export interface Overview {
   jobs: Record<JobStatus, number>;
+  tasks: Record<TaskStatus, number>;
   queue: { length: number };
   workers: { total: number; busy: number; idle: number; items: WorkerInfo[] };
   storage: {
@@ -135,13 +171,17 @@ export const api = {
   },
   job: (id: string) => request<JobDetail>(`/jobs/${id}`),
   jobLog: (id: string) => request<string>(`/jobs/${id}/log?lines=120`),
-  createJob: (input_asset_id: string, params: CompressParams) =>
+  createJob: (input_asset_id: string, params: CompressParams, strategy: Strategy, segment_seconds: number) =>
     request<Job>("/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "compress", input_asset_id, params }),
+      body: JSON.stringify({ type: "compress", input_asset_id, params, strategy, segment_seconds }),
     }),
-  cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: "POST" }),
+  cancelJob: (id: string) => request<JobDetail>(`/jobs/${id}/cancel`, { method: "POST" }),
+  pauseJob: (id: string) => request<JobDetail>(`/jobs/${id}/pause`, { method: "POST" }),
+  resumeJob: (id: string) => request<JobDetail>(`/jobs/${id}/resume`, { method: "POST" }),
+  retryJob: (id: string) => request<JobDetail>(`/jobs/${id}/retry`, { method: "POST" }),
+  deadTasks: () => request<DeadTask[]>("/tasks/dead"),
 };
 
 export const contentUrl = (id: string, download = false) =>

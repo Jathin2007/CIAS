@@ -2,12 +2,13 @@
 
 import { Play } from "lucide-react";
 import { useState } from "react";
-import { api, type CompressParams, type Media } from "@/lib/api";
+import { api, type CompressParams, type Media, type Strategy } from "@/lib/api";
 import { Button, ErrorNote } from "./ui";
 
 const PRESETS: CompressParams["preset"][] = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"];
 const HEIGHTS: NonNullable<CompressParams["max_height"]>[] = [240, 360, 480, 720, 1080];
 const AUDIO: CompressParams["audio_bitrate_k"][] = [64, 96, 128, 160];
+const SEGMENT_SECONDS = [2, 4, 6, 10, 15, 30];
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -25,16 +26,19 @@ const selectCls = "w-full border border-sand bg-surface px-2.5 py-1.5 font-mono 
 
 export function CompressForm({ asset, onCreated }: { asset: Media; onCreated: () => void }) {
   const [params, setParams] = useState<CompressParams>({ crf: 28, preset: "veryfast", max_height: null, audio_bitrate_k: 96 });
+  const [strategy, setStrategy] = useState<Strategy>("single");
+  const [segmentSeconds, setSegmentSeconds] = useState(6);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof CompressParams>(k: K, v: CompressParams[K]) => setParams((p) => ({ ...p, [k]: v }));
+  const segments = asset.duration_s ? Math.ceil(asset.duration_s / segmentSeconds) : null;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api.createJob(asset.id, params);
+      await api.createJob(asset.id, params, strategy, segmentSeconds);
       onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -45,6 +49,47 @@ export function CompressForm({ asset, onCreated }: { asset: Media; onCreated: ()
 
   return (
     <form onSubmit={submit}>
+      <div className="border-b border-line py-3">
+        <div className="mb-2 text-[13px] font-medium">Execution</div>
+        <div className="grid grid-cols-2 border border-sand" role="radiogroup" aria-label="Execution strategy">
+          {(
+            [
+              ["single", "Single worker", "One FFmpeg pass over the whole file"],
+              ["segmented", "Parallel segments", "Frame-exact segments across workers"],
+            ] as const
+          ).map(([value, label, hint]) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={strategy === value}
+              onClick={() => setStrategy(value)}
+              className={`px-3 py-2 text-left transition-colors ${
+                strategy === value ? "bg-espresso text-surface" : "bg-surface text-ink hover:bg-bg"
+              }`}
+            >
+              <div className="text-[13px] font-medium">{label}</div>
+              <div className={`font-mono text-[10.5px] ${strategy === value ? "text-sand" : "text-muted"}`}>{hint}</div>
+            </button>
+          ))}
+        </div>
+        {strategy === "segmented" && (
+          <div className="mt-3 flex items-center gap-3">
+            <span className="text-[12.5px] text-muted">Segment length</span>
+            <select className={`${selectCls} w-auto`} value={segmentSeconds} onChange={(e) => setSegmentSeconds(Number(e.target.value))}>
+              {SEGMENT_SECONDS.map((s) => (
+                <option key={s} value={s}>
+                  {s} s
+                </option>
+              ))}
+            </select>
+            <span className="font-mono text-[11px] text-muted">
+              {segments ? `≈ ${segments} segment${segments === 1 ? "" : "s"}` : ""}
+              {asset.audio_codec ? " + audio" : ""} + assembly
+            </span>
+          </div>
+        )}
+      </div>
       <Field label="Quality (CRF)" hint={`${params.crf} · ${params.crf <= 23 ? "high quality" : params.crf <= 29 ? "balanced" : "small file"}`}>
         <input
           type="range"

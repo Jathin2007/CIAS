@@ -1,16 +1,16 @@
 """Redis dispatch queue.
 
-Postgres is the source of truth for job state; Redis only carries job IDs to
+Postgres is the source of truth for task state; Redis only carries task IDs to
 wake workers. Delivery is at-least-once: duplicates are harmless because a
-worker must atomically claim the job row (status queued → running) before
-doing any work, and the reaper re-dispatches anything Redis may have lost.
+worker must atomically claim the task row (status queued → running) before
+doing any work, and the dispatcher re-sends anything Redis may have lost.
 """
 
 import redis
 
 from rendergrid.config import get_settings
 
-MEDIA_QUEUE = "rg:queue:media"
+TASK_QUEUE = "rg:queue:tasks"
 WORKER_KEY_PREFIX = "rg:worker:"
 REAPER_LOCK = "rg:lock:reaper"
 
@@ -24,16 +24,16 @@ def get_redis() -> redis.Redis:
     return _client
 
 
-def enqueue(r: redis.Redis, job_id: str) -> None:
-    r.rpush(MEDIA_QUEUE, job_id)
+def enqueue(r: redis.Redis, task_id: str) -> None:
+    r.rpush(TASK_QUEUE, task_id)
 
 
 def queue_length(r: redis.Redis) -> int:
-    return int(r.llen(MEDIA_QUEUE))
+    return int(r.llen(TASK_QUEUE))
 
 
-def is_queued(r: redis.Redis, job_id: str) -> bool:
-    return r.lpos(MEDIA_QUEUE, job_id) is not None
+def is_queued(r: redis.Redis, task_id: str) -> bool:
+    return r.lpos(TASK_QUEUE, task_id) is not None
 
 
 def list_workers(r: redis.Redis) -> list[dict]:

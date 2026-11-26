@@ -22,13 +22,13 @@ export default function CommandCenter() {
       {error && <ErrorNote>{error}</ErrorNote>}
 
       <div className="grid grid-cols-2 divide-line border-b border-line sm:grid-cols-3 lg:grid-cols-6 lg:divide-x [&>*]:lg:pl-4 [&>*:first-child]:lg:pl-0">
-        <Stat label="Queue" value={data?.queue.length ?? "—"} detail="job IDs awaiting a worker" />
-        <Stat label="Running" value={data?.jobs.running ?? "—"} detail={`${data?.jobs.queued ?? 0} queued`} />
+        <Stat label="Queue" value={data?.queue.length ?? "—"} detail={data ? `tasks · ${data.tasks.running} running` : "tasks awaiting a worker"} />
+        <Stat label="Running jobs" value={data?.jobs.running ?? "—"} detail={`${data?.jobs.queued ?? 0} queued · ${data?.jobs.paused ?? 0} paused`} />
         <Stat label="Completed" value={data?.jobs.completed ?? "—"} detail="all time" />
         <Stat
           label="Failed"
           value={<span className={data?.jobs.failed ? "text-terracotta" : ""}>{data?.jobs.failed ?? "—"}</span>}
-          detail={`${data?.jobs.cancelled ?? 0} cancelled`}
+          detail={`${data?.tasks.dead ?? 0} dead tasks · ${data?.jobs.cancelled ?? 0} cancelled`}
         />
         <Stat
           label="Workers"
@@ -69,14 +69,14 @@ export default function CommandCenter() {
           )}
         </Section>
 
-        <Section title="Workers" note="From Redis heartbeats (TTL 15 s). A worker that stops beating disappears here.">
+        <Section title="Workers" note="From Redis heartbeats (TTL 15 s). Containers on this one machine — not separate hosts. A worker that stops beating disappears here.">
           {data && data.workers.items.length > 0 ? (
             <table className="w-full text-[13px]">
               <thead>
                 <tr className="eyebrow border-b border-line text-left">
                   <th className="py-2 font-normal">Worker</th>
                   <th className="py-2 font-normal">State</th>
-                  <th className="py-2 text-right font-normal">Done</th>
+                  <th className="py-2 text-right font-normal">Tasks</th>
                   <th className="py-2 text-right font-normal">Seen</th>
                 </tr>
               </thead>
@@ -90,11 +90,11 @@ export default function CommandCenter() {
                       <StatusBadge status={w.state} />
                       {w.current_job && (
                         <Link href={`/jobs/${w.current_job}`} className="ml-2 font-mono text-[11px] text-muted hover:text-ink">
-                          {shortId(w.current_job)}
+                          {w.current_kind === "video_segment" ? "segment" : w.current_kind} · {shortId(w.current_job)}
                         </Link>
                       )}
                     </td>
-                    <td className="py-2 text-right font-mono tabular">{w.jobs_completed}</td>
+                    <td className="py-2 text-right font-mono tabular">{w.tasks_completed}</td>
                     <td className="py-2 text-right font-mono text-[12px] text-muted">{relative(w.last_seen)}</td>
                   </tr>
                 ))}

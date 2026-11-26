@@ -1,11 +1,12 @@
 "use client";
 
-import { ArrowLeft, Download } from "lucide-react";
+import { ArrowLeft, Download, Pause, Play, RotateCcw, Square } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
+import { SegmentMap, TaskTable, WorkerTimeline, shortWorker } from "@/components/task-views";
 import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section, StatusBadge } from "@/components/ui";
-import { api, contentUrl, type Media } from "@/lib/api";
+import { api, contentUrl, type JobDetail, type Media } from "@/lib/api";
 import { bytes, duration, elapsed, reduction, resolution, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
 
@@ -13,6 +14,7 @@ function Compare({ input, output }: { input: Media | null; output: Media | null 
   const rows: [string, (m: Media) => string][] = [
     ["Size", (m) => bytes(m.size_bytes)],
     ["Duration", (m) => duration(m.duration_s)],
+    ["Frames", (m) => (m.video_frames != null ? String(m.video_frames) : "—")],
     ["Resolution", (m) => resolution(m.width, m.height)],
     ["Video codec", (m) => m.video_codec ?? "—"],
     ["Audio codec", (m) => m.audio_codec ?? "—"],
@@ -41,13 +43,56 @@ function Compare({ input, output }: { input: Media | null; output: Media | null 
   );
 }
 
+function Actions({ job, onChange, onError }: { job: JobDetail; onChange: () => void; onError: (e: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const run = (fn: (id: string) => Promise<unknown>) => async () => {
+    setBusy(true);
+    try {
+      await fn(job.id);
+      onChange();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const live = ["queued", "running", "paused"].includes(job.status);
+  return (
+    <>
+      {(job.status === "queued" || job.status === "running") && (
+        <Button variant="secondary" disabled={busy} onClick={run(api.pauseJob)} title="Running tasks finish; no new tasks start">
+          <Pause size={13} aria-hidden /> Pause
+        </Button>
+      )}
+      {job.status === "paused" && (
+        <Button disabled={busy} onClick={run(api.resumeJob)}>
+          <Play size={13} aria-hidden /> Resume
+        </Button>
+      )}
+      {job.status === "failed" && job.task_counts.total > 0 && (
+        <Button disabled={busy} onClick={run(api.retryJob)} title="Re-run unfinished tasks; completed tasks are reused">
+          <RotateCcw size={13} aria-hidden /> Retry from checkpoint
+        </Button>
+      )}
+      {live && (
+        <Button variant="danger" disabled={busy} onClick={run(api.cancelJob)}>
+          <Square size={12} aria-hidden /> Cancel
+        </Button>
+      )}
+    </>
+  );
+}
+
 export default function JobDetailPage() {
   const { id } = useParams<{ id: string }>();
   const job = usePoll(() => api.job(id), 1500, [id]);
   const [showLog, setShowLog] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const log = usePoll(() => (showLog ? api.jobLog(id) : Promise.resolve("")), 3000, [id, showLog]);
   const j = job.data;
-  const active = j && (j.status === "queued" || j.status === "running");
+  const active = j && ["queued", "running", "paused"].includes(j.status);
+  const segmented = j?.strategy === "segmented";
+  const retried = j?.tasks.filter((t) => t.attempts > 1).length ?? 0;
 
   return (
     <>
@@ -58,21 +103,26 @@ export default function JobDetailPage() {
       </div>
       <PageHeader
         index={`Job · ${id}`}
-        title={j ? `${j.type === "compress" ? "Compression" : j.type} ${shortId(j.id)}` : "Job"}
-        lede={j?.input_asset ? <>Source: <span className="text-ink">{j.input_asset.original_filename}</span></> : undefined}
-        actions={
-          active && !j.cancel_requested ? (
-            <Button variant="danger" onClick={() => api.cancelJob(id).then(job.refresh)}>
-              Cancel job
-            </Button>
+        title={j ? `${segmented ? "Parallel compression" : "Compression"} ${shortId(j.id)}` : "Job"}
+        lede={
+          j?.input_asset ? (
+            <>
+              Source: <span className="text-ink">{j.input_asset.original_filename}</span>
+              {segmented && (
+                <>
+                  {" "}· {j.task_counts.total} tasks ({j.total_frames} frames in ~{j.segment_seconds}s segments)
+                </>
+              )}
+            </>
           ) : undefined
         }
+        actions={j && <Actions job={j} onChange={job.refresh} onError={setActionError} />}
       />
-      {job.error && <ErrorNote>{job.error}</ErrorNote>}
+      {(job.error || actionError) && <ErrorNote>{job.error || actionError}</ErrorNote>}
 
       {j && (
         <>
-          <div className="grid grid-cols-2 gap-y-2 border-b border-line py-5 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-y-3 border-b border-line py-5 sm:grid-cols-4">
             <div>
               <div className="eyebrow mb-1">Status</div>
               <StatusBadge status={j.status} />
@@ -82,17 +132,24 @@ export default function JobDetailPage() {
               <span className="font-mono tabular">{duration(elapsed(j.started_at, j.finished_at))}</span>
             </div>
             <div>
-              <div className="eyebrow mb-1">Attempts</div>
-              <span className="font-mono tabular">{j.attempts} / {j.max_attempts}</span>
+              <div className="eyebrow mb-1">Tasks</div>
+              <span className="font-mono tabular">
+                {j.task_counts.completed}/{j.task_counts.total} done
+                {retried > 0 && <span className="text-terracotta"> · {retried} retried</span>}
+                {j.task_counts.dead > 0 && <span className="text-terracotta"> · {j.task_counts.dead} dead</span>}
+              </span>
             </div>
             <div>
-              <div className="eyebrow mb-1">Worker</div>
-              <span className="block truncate font-mono text-[12px]">{j.worker_id ?? "—"}</span>
+              <div className="eyebrow mb-1">Workers</div>
+              <span className="block truncate font-mono text-[12px]" title={j.workers.join(", ")}>
+                {j.workers.length ? j.workers.map(shortWorker).join(", ") : "—"}
+              </span>
             </div>
-            <div className="col-span-2 pt-3 sm:col-span-4">
+            <div className="col-span-2 pt-2 sm:col-span-4">
               <div className="mb-1.5 flex justify-between font-mono text-[11.5px] text-muted">
                 <span>
-                  crf {j.params.crf} · {j.params.preset} · {j.params.max_height ? `≤${j.params.max_height}p` : "original size"} · aac {j.params.audio_bitrate_k}k
+                  {j.strategy} · crf {j.params.crf} · {j.params.preset} · {j.params.max_height ? `≤${j.params.max_height}p` : "original size"} · aac{" "}
+                  {j.params.audio_bitrate_k}k
                 </span>
                 <span className="tabular">{Math.round(j.progress * 100)}%</span>
               </div>
@@ -100,7 +157,34 @@ export default function JobDetailPage() {
             </div>
           </div>
 
-          {j.error && <ErrorNote><span className="font-mono text-[12px]">{j.error}</span></ErrorNote>}
+          {j.error && (
+            <ErrorNote>
+              <span className="font-mono text-[12px]">{j.error}</span>
+            </ErrorNote>
+          )}
+
+          {j.tasks.length > 0 && (
+            <Section
+              title="Execution"
+              note={
+                segmented
+                  ? "Each segment is an independent task: a worker seeks to its first frame and encodes exactly its frame count. Audio is encoded once; assembly joins the segments without re-encoding."
+                  : "One task: a single FFmpeg pass over the whole file."
+              }
+            >
+              {segmented && (
+                <div className="mb-6">
+                  <div className="eyebrow mb-2">Segment map · coloured by worker</div>
+                  <SegmentMap tasks={j.tasks} />
+                </div>
+              )}
+              <div className="eyebrow mb-2">Worker timeline</div>
+              <WorkerTimeline tasks={j.tasks} />
+              <div className="mt-6">
+                <TaskTable tasks={j.tasks} />
+              </div>
+            </Section>
+          )}
 
           <div className="grid gap-x-12 lg:grid-cols-[1.3fr_1fr]">
             <Section
@@ -128,19 +212,25 @@ export default function JobDetailPage() {
               </div>
             </Section>
 
-            <Section title="Timeline" note="Recorded lifecycle events.">
+            <Section title="Timeline" note="Job-level events, retries and recoveries.">
               <ol className="relative border-l border-sand pl-5">
                 {j.events.map((e) => (
                   <li key={e.id} className="relative pb-4">
                     <span
                       className={`absolute -left-[24.5px] top-1.5 h-2 w-2 rounded-full ring-2 ring-bg ${
-                        e.kind === "failed" ? "bg-terracotta" : e.kind === "completed" ? "bg-sage" : "bg-espresso"
+                        ["failed", "task_dead"].includes(e.kind)
+                          ? "bg-terracotta"
+                          : e.kind === "completed"
+                            ? "bg-sage"
+                            : ["task_retry", "task_requeued"].includes(e.kind)
+                              ? "bg-ochre"
+                              : "bg-espresso"
                       }`}
                       aria-hidden
                     />
                     <div className="flex gap-3 font-mono text-[11px] text-muted">
                       <span className="tabular">{time(e.ts)}</span>
-                      <span className="uppercase tracking-wide">{e.kind}</span>
+                      <span className="uppercase tracking-wide">{e.kind.replace("_", " ")}</span>
                     </div>
                     <p className="text-[13px]">{e.message}</p>
                     {typeof e.data.log_tail === "string" && (
@@ -161,9 +251,7 @@ export default function JobDetailPage() {
             }
           >
             {showLog && (
-              <pre className="max-h-96 overflow-auto bg-espresso p-4 font-mono text-[11.5px] leading-relaxed text-sand">
-                {log.data || "(empty)"}
-              </pre>
+              <pre className="max-h-96 overflow-auto bg-espresso p-4 font-mono text-[11.5px] leading-relaxed text-sand">{log.data || "(empty)"}</pre>
             )}
           </Section>
         </>

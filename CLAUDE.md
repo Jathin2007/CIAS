@@ -19,6 +19,9 @@ and `docs/implementation-checklist.md` for what is done vs planned.
   Docker host (`steward-main`, `micro-service`). Ports 8000/8080 are theirs — our API is on 8100.
 - Never `docker compose down -v` (deletes user data). `scripts/stop.sh` preserves volumes.
 - Work phase by phase; ask the user before starting the next phase.
+- Memory: Docker Desktop VM is set to 6 GB (the spec target). At 8 GB the Mac ran out of memory
+  under 3 parallel 1080p encodes and Docker Desktop was terminated repeatedly. Keep heavy tests
+  bounded, and check `sysctl vm.swapusage` if Docker disappears.
 
 ## Layout
 
@@ -42,7 +45,9 @@ workers/ orchestration/ ai/ monitoring/ infrastructure/ benchmarks/  — reserve
 ```bash
 ./scripts/start.sh                    # build + start, creates .env on first run
 ./scripts/stop.sh                     # stop, keep data
-./scripts/smoke-test.sh               # live end-to-end: upload → compress → download → verify
+./scripts/smoke-test.sh               # live end-to-end (SMOKE_STRATEGY=segmented for parallel)
+./scripts/workers.sh 3                # run 1–3 worker containers
+./scripts/compare-strategies.sh video.mp4 6 medium   # measured single vs segmented
 docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
 ```
 
@@ -53,13 +58,25 @@ docker compose run --rm --no-deps -v "$PWD/backend/alembic/versions:/app/alembic
   api alembic revision --autogenerate -m "describe change" --rev-id 000N
 ```
 
-## Job state machine (Postgres is the source of truth)
+## Jobs and tasks (Postgres is the source of truth)
 
-`queued → running → completed | failed | cancelled`. Redis list `rg:queue:media` only carries job
-IDs (at-least-once). A worker must win `UPDATE … WHERE status='queued'` to run a job, renews a 30 s
-lease every 5 s, and all terminal writes are fenced on `worker_id` + `status='running'`. The reaper
-(one worker per 15 s, Redis lock) requeues expired leases up to `max_attempts`, then fails them.
-FFmpeg errors are deterministic and are not retried.
+A job is a set of tasks; workers only execute tasks (`services/jobs.py` documents the state machine).
+- `single` → one `transcode` task. `segmented` → N `video_segment` tasks (frame-exact: seek half a
+  frame before the first frame, encode exactly `frame_count` frames, video only) + one `audio` task
+  (whole track, encoded once) + one `assemble` task (`pending` until all others complete; lossless
+  concat + mux; verifies output frame count == source frame count).
+- Task states: `pending → queued → running → completed`, or `dead` (dead-letter). Job states:
+  `queued → running ⇄ paused → completed | failed | cancelled`.
+- Redis list `rg:queue:tasks` only carries task IDs (at-least-once). A worker must win
+  `UPDATE tasks … WHERE status='queued' AND job active` to run a task, renews a 30 s lease every 5 s,
+  and every write is fenced on `worker_id` + `status='running'`. `(job_id, kind, seq)` is unique.
+- Dispatcher/reaper (one worker per 5 s, Redis lock): requeues expired leases with exponential
+  backoff up to `max_attempts` (3), then dead-letters; promotes ready assemblies; re-sends due tasks.
+- FFmpeg exit code > 0 is deterministic → dead immediately. Killed by signal (< 0) or unexpected
+  worker errors → retried. A dead task fails its job; `POST /jobs/{id}/retry` resumes from the
+  checkpoint (completed tasks and their files are reused).
+- Pause takes effect at task boundaries; cancel stops running FFmpeg processes within ~1 s.
+- Workers: `./scripts/workers.sh N` (1–3) until the Phase 3 controller scales automatically.
 
 ## Style
 

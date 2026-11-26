@@ -1,6 +1,6 @@
 # RenderGrid AI — Architecture
 
-Status: Phase 1 implemented. Later phases are described as plans and labelled as such.
+Status: Phases 1–2 implemented. Later phases are described as plans and labelled as such.
 
 ## 1. Context and constraints
 
@@ -9,7 +9,7 @@ Measured on 2026-11-26:
 
 | Resource | Value | Note |
 |---|---|---|
-| Docker VM memory | 8 GiB (7.75 GiB usable) | shared with other projects already running on this host |
+| Docker VM memory | 8 GiB at first, now 6 GiB | lowered after the Mac ran out of memory under 3 parallel 1080p encodes (see §6) |
 | Docker VM CPUs | 10 | |
 | Free host disk | ~61–65 GiB | |
 | Ollama | 0.40.17, `qwen2.5:3b` installed | reachable from containers at `host.docker.internal:11434` |
@@ -21,7 +21,7 @@ Workers are isolated processes with their own resource limits and failure domain
 one CPU, one memory pool and one disk. Results do not prove multi-machine scalability, and the
 documentation says so wherever it matters.
 
-## 2. Phase 1 topology
+## 2. Topology
 
 ```
  Browser ──► frontend (Next.js, :3000) ─┐            rg-edge network
@@ -39,7 +39,7 @@ documentation says so wherever it matters.
 | postgres | postgres:16 | 512 MiB, 1 CPU | no |
 | redis | redis:7 (AOF, noeviction, 96 MiB) | 160 MiB, 0.5 CPU | no |
 | api | rendergrid/python:dev | 768 MiB, 1 CPU | 127.0.0.1:8100 |
-| worker | rendergrid/python:dev | 1 GiB, 2 CPU, FFmpeg threads = 2 | no |
+| worker × 1–3 | rendergrid/python:dev | 1 GiB, 2 CPU, FFmpeg threads = 2 each | no |
 | frontend | rendergrid/frontend:dev (Next standalone) | 384 MiB, 1 CPU | 127.0.0.1:3000 |
 
 The worker sits only on the internal network: it can reach Postgres and Redis and nothing else.
@@ -62,6 +62,8 @@ prefetch semantics that would then need to be disabled or worked around.
 (duplicate delivery, cancellation, lease expiry, fencing, max attempts).
 
 ### ADR-2: Postgres is the source of truth; Redis is a wake-up channel
+
+*(Phase 2 moved leases, attempts and claims from jobs to tasks; the mechanics below apply per task.)*
 
 - `POST /jobs` commits the row, then `RPUSH`es the ID. A worker never sees an uncommitted job.
 - A worker `BLPOP`s an ID, then must win
@@ -110,21 +112,73 @@ figure is labelled as the **Docker VM** volume, not the macOS disk. The AI statu
 `GET /api/tags` probe with a measured latency. Container CPU and memory are shown as
 *not available* until the Phase 3 controller reads Docker stats.
 
-## 4. Data model (Phase 1)
+## 4. Data model
 
 - `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
   size, sha256, probe summary (duration, dimensions, fps, codecs, bitrate, container), and a
   bounded raw probe as JSONB.
 - `jobs`: id, type, status, params (JSONB), input and output asset FKs, progress, attempts and
   max_attempts, cancel_requested, worker_id, lease_expires_at, error, and timestamps.
+- `tasks` (Phase 2): id, job_id, kind (`transcode` | `video_segment` | `audio` | `assemble`), seq,
+  status, params (frame range and rate), weight (share of job progress), progress, attempts and
+  max_attempts, worker_id, lease_expires_at, available_at (retry backoff), error, and output path,
+  bytes and frames. `(job_id, kind, seq)` is unique, which makes the task set idempotent.
 - `job_events`: append-only timeline per job (created, claimed, ffmpeg_started, completed, failed,
   cancelled, requeued, …). Phases 3 and 5 build the audit log and recovery metrics on top of it.
+
+### ADR-6: Frame-exact segmentation by seeking, not by pre-splitting (Phase 2)
+
+**Decision.** A segmented job never cuts the source into files. Each `video_segment` task seeks
+into the shared source to half a frame before its first frame, and encodes exactly
+`frame_count` frames (`-ss … -i src -frames:v n -an`). Segment boundaries are whole frames,
+computed from the exact packet count and the rational frame rate. Audio is a separate task that
+encodes the whole track once. An `assemble` task joins the segments with the concat demuxer
+(stream copy, no re-encode) and muxes the audio.
+
+**Why.**
+- Stream-copy splitting (`-f segment`) can only cut at the source's keyframes. Those are
+  unknown and often 8–10 s apart, so segment sizes would be uneven and sometimes there would be
+  just one segment.
+- Pre-splitting with re-encoding would add a full serial pass before any parallel work starts.
+- Seeking keeps every segment independent, and lets any worker start any segment immediately.
+- Splitting AAC per segment would leave encoder-priming gaps (audible clicks, A/V drift) at
+  every join. Encoding audio once avoids that.
+
+**Integrity.**
+- Each segment's packet count must equal its planned frame count.
+- Segment frame counts must add up to the source's frame count before assembly runs.
+- The assembled file must contain exactly the source's frame count, its duration must be within
+  max(1 s, 2%) of the source, and it must have audio if the source did.
+- Variable-frame-rate sources are rejected for segmentation (HTTP 422) because frame-exact
+  boundaries are not well defined for them.
+
+**Trade-offs.**
+- Each segment decodes from the keyframe before its start, so some decode work is repeated.
+- The x264 rate control restarts at every segment, so segmented output can be slightly larger
+  than single-pass output at the same CRF.
+- Both effects are measured, not assumed (see §6).
+
+### ADR-7: Failure semantics (Phase 2)
+
+| Failure | Classification | Handling |
+|---|---|---|
+| Worker container dies / stops renewing lease | transient | reaper requeues with backoff 2ˢ (s = attempts), ≤ 3 attempts |
+| FFmpeg killed by a signal (e.g. cgroup OOM) | transient | retry with backoff |
+| Unexpected worker exception (DB/disk hiccup) | transient | retry with backoff |
+| FFmpeg exit code > 0, timeout, verification failure | deterministic | task → `dead` immediately |
+| Retries exhausted | — | task → `dead` |
+
+A dead task fails its job and closes its unfinished tasks. Completed tasks and their files are
+kept. `POST /jobs/{id}/retry` resets only dead and cancelled tasks, so the job resumes from that
+checkpoint. Pause stops new claims while letting running tasks finish (a task-boundary checkpoint).
+Cancel ends the job immediately, and every running FFmpeg process notices within about 1 s and is
+terminated. Every write by a worker whose lease was taken over is rejected (fencing), and partial
+files are named per worker, so a stale worker can never corrupt the new owner's output.
 
 ## 5. Planned evolution (not implemented)
 
 | Phase | Architectural change |
 |---|---|
-| 2 | `tasks` table (segment-level work items under a job). Split with `-f segment` at keyframes, encode segments in parallel, concat with the demuxer using identical encoder params, verify, then assemble. The dead-letter state becomes visible. Checkpointing keeps completed segments. |
 | 3 | `controller` service, the only component with Docker access. It sits behind a socket proxy restricted to container list/create/start/stop on resources labelled `com.rendergrid.role=media-worker`. Scaling uses queue depth plus CPU and memory, with hysteresis and cooldown, between 1 and 3 workers. Docker stats feed the Command Center. |
 | 4 | Ollama client with one concurrent request, a 4096-token context, a timeout and keep-alive. Context builders pass structured, size-bounded facts from the DB. LLM output must validate against strict schemas (workflow DAG) before any user-approved execution. |
 | 5 | Visual DAG builder (React Flow), Chaos Lab (stops only labelled test workers, with user confirmation), Benchmark Lab (stored, timestamped runs with CSV and HTML export), cost model with user-entered prices (always labelled hypothetical), authentication and RBAC, and audit log. |
