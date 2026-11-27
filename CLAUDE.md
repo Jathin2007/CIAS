@@ -19,9 +19,11 @@ and `docs/implementation-checklist.md` for what is done vs planned.
   Docker host (`steward-main`, `micro-service`). Ports 8000/8080 are theirs — our API is on 8100.
 - Never `docker compose down -v` (deletes user data). `scripts/stop.sh` preserves volumes.
 - Work phase by phase; ask the user before starting the next phase.
-- Memory: Docker Desktop VM is set to 6 GB (the spec target). At 8 GB the Mac ran out of memory
-  under 3 parallel 1080p encodes and Docker Desktop was terminated repeatedly. Keep heavy tests
-  bounded, and check `sysctl vm.swapusage` if Docker disappears.
+- If Docker Desktop quits on its own: another tool on this Mac (the Hermes agent's WhatsApp
+  bridge) used to free its port by SIGTERM-ing whatever held it. Its default port was 3000, which
+  is our frontend's port, and the holder of a published port is Docker Desktop's backend. It was
+  moved to 3300 in `~/.hermes/config.yaml` on 2026-11-27. Never let other local tools take
+  ports 3000/8100. Docker's VM is still 8 GB (spec target 6 GB): keep heavy tests bounded.
 
 ## Layout
 

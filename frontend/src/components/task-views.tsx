@@ -125,6 +125,8 @@ export function WorkerTimeline({ tasks }: { tasks: Task[] }) {
         Σ task time {duration(busy)} over {duration(wall)} wall clock →{" "}
         <span className="text-ink">{(busy / wall).toFixed(2)}× effective concurrency</span> on {workers.length} worker
         {workers.length === 1 ? "" : "s"}. Bars show each task&apos;s final attempt.
+        {ran.some((t) => t.attempts > 1) &&
+          " Wall clock includes the wait for a dead worker's lease to expire before its task was retried."}
       </p>
     </div>
   );

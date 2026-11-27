@@ -24,7 +24,7 @@
 - [x] Frontend: Command Center, Media Studio, Job Manager, job detail; planned modules labelled
 - [x] Automated tests: 25 pytest tests (real Postgres/Redis/FFmpeg), live smoke-test script
 - [x] Scripts: preflight, start, stop, healthcheck, smoke-test, demo-prep
-- [~] GitHub Actions workflow written; not yet run (no remote configured)
+- [~] GitHub Actions workflow written; pushed to GitHub but not yet observed running
 - [ ] Playwright UI tests — deferred (browser download needed); UI verified manually in Phase 1
 - [ ] Authentication / RBAC — scheduled for Phase 5 (all ports are localhost-only meanwhile)
 
@@ -41,7 +41,9 @@
 - [x] UI: execution mode selector, segment map, per-worker timeline with measured concurrency, task table, dead-letter view
 - [x] 37 pytest tests incl. two-worker segmented flow, lease expiry, dead-letter → retry, pause, cancel, VFR rejection
 - [x] Live: smoke test passes for both strategies on 3 worker containers
-- [ ] Measured single vs segmented comparison — see Phase 2 report (run on the 6 GB Docker VM)
+- [x] Measured single vs segmented on 1/2/3 workers: 0.91× / 1.11× / 1.49× (docs/phase-2-report.md)
+- [x] Live recovery: Docker shutdown mid-job and a SIGKILLed worker both recovered; finished segments reused
+- [x] Browser check of segment map, worker timeline, task table and output player
 
 ## Phase 3 — Intelligent infrastructure
 - [ ] Controller service behind an allowlisting Docker socket proxy (RenderGrid-labelled resources only)

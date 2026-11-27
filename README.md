@@ -8,11 +8,12 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 1 (working foundation).** You can upload a real video, compress it with FFmpeg on
-> a queued worker container, track progress, and play or download the verified output. Job state
-> survives restarts, and a job interrupted by a dead worker is recovered automatically. Later
-> modules appear in the navigation marked with the phase that delivers them. See
-> [docs/implementation-checklist.md](docs/implementation-checklist.md).
+> **Status: Phase 2 (distributed execution).** You can upload a real video, compress it in one pass
+> or as frame-exact segments encoded in parallel by up to 3 worker containers, and play or download
+> the verified output. Failed or killed workers are recovered automatically, finished segments are
+> reused, and tasks that keep failing go to a dead-letter list. Measured results are in
+> [docs/phase-2-report.md](docs/phase-2-report.md). Later modules appear in the navigation marked
+> with the phase that delivers them. See [docs/implementation-checklist.md](docs/implementation-checklist.md).
 
 ## Quick start
 
@@ -29,6 +30,8 @@ the demo and smoke scripts.
 
 ```bash
 ./scripts/smoke-test.sh     # end-to-end: upload → compress → download → verify
+SMOKE_STRATEGY=segmented ./scripts/smoke-test.sh   # same, using parallel segments
+./scripts/workers.sh 3      # run 1–3 worker containers (manual until Phase 3)
 ./scripts/healthcheck.sh    # container, worker, queue and Ollama status
 ./scripts/demo-prep.sh      # preflight + start + sample videos + smoke test
 ./scripts/stop.sh           # stop; database, queue and media volumes are kept

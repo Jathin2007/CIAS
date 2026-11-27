@@ -9,7 +9,7 @@ Measured on 2026-11-26:
 
 | Resource | Value | Note |
 |---|---|---|
-| Docker VM memory | 8 GiB at first, now 6 GiB | lowered after the Mac ran out of memory under 3 parallel 1080p encodes (see §6) |
+| Docker VM memory | 8 GiB (7.75 GiB usable) | spec target is 6 GiB; heavy tests are kept bounded |
 | Docker VM CPUs | 10 | |
 | Free host disk | ~61–65 GiB | |
 | Ollama | 0.40.17, `qwen2.5:3b` installed | reachable from containers at `host.docker.internal:11434` |
@@ -112,20 +112,6 @@ figure is labelled as the **Docker VM** volume, not the macOS disk. The AI statu
 `GET /api/tags` probe with a measured latency. Container CPU and memory are shown as
 *not available* until the Phase 3 controller reads Docker stats.
 
-## 4. Data model
-
-- `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
-  size, sha256, probe summary (duration, dimensions, fps, codecs, bitrate, container), and a
-  bounded raw probe as JSONB.
-- `jobs`: id, type, status, params (JSONB), input and output asset FKs, progress, attempts and
-  max_attempts, cancel_requested, worker_id, lease_expires_at, error, and timestamps.
-- `tasks` (Phase 2): id, job_id, kind (`transcode` | `video_segment` | `audio` | `assemble`), seq,
-  status, params (frame range and rate), weight (share of job progress), progress, attempts and
-  max_attempts, worker_id, lease_expires_at, available_at (retry backoff), error, and output path,
-  bytes and frames. `(job_id, kind, seq)` is unique, which makes the task set idempotent.
-- `job_events`: append-only timeline per job (created, claimed, ffmpeg_started, completed, failed,
-  cancelled, requeued, …). Phases 3 and 5 build the audit log and recovery metrics on top of it.
-
 ### ADR-6: Frame-exact segmentation by seeking, not by pre-splitting (Phase 2)
 
 **Decision.** A segmented job never cuts the source into files. Each `video_segment` task seeks
@@ -156,7 +142,7 @@ encodes the whole track once. An `assemble` task joins the segments with the con
 - Each segment decodes from the keyframe before its start, so some decode work is repeated.
 - The x264 rate control restarts at every segment, so segmented output can be slightly larger
   than single-pass output at the same CRF.
-- Both effects are measured, not assumed (see §6).
+- Both effects are measured, not assumed (see §5 and `docs/phase-2-report.md`).
 
 ### ADR-7: Failure semantics (Phase 2)
 
@@ -175,7 +161,33 @@ Cancel ends the job immediately, and every running FFmpeg process notices within
 terminated. Every write by a worker whose lease was taken over is rejected (fencing), and partial
 files are named per worker, so a stale worker can never corrupt the new owner's output.
 
-## 5. Planned evolution (not implemented)
+## 4. Data model
+
+- `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
+  size, sha256, probe summary (duration, dimensions, fps, codecs, bitrate, container), and a
+  bounded raw probe as JSONB.
+- `jobs`: id, type, status, params (JSONB), input and output asset FKs, progress, attempts and
+  max_attempts, cancel_requested, worker_id, lease_expires_at, error, and timestamps.
+- `tasks` (Phase 2): id, job_id, kind (`transcode` | `video_segment` | `audio` | `assemble`), seq,
+  status, params (frame range and rate), weight (share of job progress), progress, attempts and
+  max_attempts, worker_id, lease_expires_at, available_at (retry backoff), error, and output path,
+  bytes and frames. `(job_id, kind, seq)` is unique, which makes the task set idempotent.
+- `job_events`: append-only timeline per job (created, claimed, ffmpeg_started, completed, failed,
+  cancelled, requeued, …). Phases 3 and 5 build the audit log and recovery metrics on top of it.
+
+## 5. Measured behaviour (Phase 2)
+
+On this MacBook Air M4, encoding a 40 s 1080p clip with the `medium` preset:
+- Splitting the job into segments costs about 10% more total work than encoding it in one pass.
+- 2 workers give only about a 1.1× speedup.
+- 3 workers give about a 1.5× speedup.
+
+The reason is that containers on one machine share the same CPU. The M4 Air has 4 performance and
+6 efficiency cores and no fan, so the more FFmpeg processes run at once, the slower each one goes.
+Full numbers and method are in `docs/phase-2-report.md`. They are measurements from this machine,
+not a claim about multi-machine scaling.
+
+## 6. Planned evolution (not implemented)
 
 | Phase | Architectural change |
 |---|---|
