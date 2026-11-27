@@ -5,6 +5,9 @@ export type JobStatus = "queued" | "running" | "paused" | "completed" | "failed"
 export type TaskStatus = "pending" | "queued" | "running" | "completed" | "dead" | "cancelled";
 export type TaskKind = "transcode" | "video_segment" | "audio" | "assemble";
 export type Strategy = "single" | "segmented";
+export type Mode = "economy" | "balanced" | "turbo";
+export type PriorityName = "low" | "normal" | "high";
+export const PRIORITY_LABEL = ["Low", "Normal", "High"] as const;
 
 export interface Media {
   id: string;
@@ -74,6 +77,10 @@ export interface Job {
   strategy: Strategy;
   segment_seconds: number | null;
   total_frames: number | null;
+  mode: Mode;
+  priority: 0 | 1 | 2;
+  deadline_at: string | null;
+  max_parallel: number;
   params: CompressParams;
   progress: number;
   task_counts: TaskCounts;
@@ -129,7 +136,127 @@ export interface Overview {
     output_bytes: number | null;
   }[];
   recent_events: { ts: string; kind: string; message: string; job_id: string }[];
-  container_metrics: { available: boolean; reason: string };
+  cluster: {
+    controller_online: boolean;
+    desired?: number;
+    active?: number;
+    demand?: number;
+    summary?: string;
+    vm?: VmStats;
+    host?: { available: boolean; reason: string };
+    containers?: ContainerStats[];
+  };
+}
+
+export interface VmStats {
+  mem_total: number | null;
+  mem_available: number | null;
+  cpu_pct: number | null;
+}
+
+export interface ContainerStats {
+  name: string;
+  service: string | null;
+  cpu_pct: number | null;
+  mem_bytes: number | null;
+  mem_limit: number | null;
+}
+
+export interface ClusterWorker {
+  container: string;
+  name: string;
+  state: string;
+  health: "healthy" | "starting" | "unhealthy" | "draining" | "stopped";
+  worker_id: string | null;
+  activity: string | null;
+  current_task: string | null;
+  current_kind: TaskKind | null;
+  current_job: string | null;
+  tasks_completed: number;
+  tasks_failed: number;
+  created_at: string;
+  cpu_pct: number | null;
+  mem_bytes: number | null;
+  mem_limit: number | null;
+}
+
+export interface ClusterEvent {
+  id: number;
+  ts: string;
+  kind: string;
+  container: string | null;
+  message: string;
+  data: Record<string, unknown>;
+}
+
+export interface Policy {
+  autoscale: boolean;
+  min_workers: number;
+  max_workers: number;
+}
+
+export interface Cluster {
+  controller_online: boolean;
+  state: {
+    ts: string;
+    controller: { started_at: string; tick_seconds: number };
+    policy: Policy;
+    desired: number;
+    active: number;
+    demand: number;
+    runnable_tasks: number;
+    running_tasks: number;
+    summary: string;
+    holding: string[];
+    workers: ClusterWorker[];
+    containers: ContainerStats[];
+    vm: VmStats;
+    host: { available: boolean; reason: string };
+  } | null;
+  policy: Policy & { hard_max: number; updated_at: string };
+  events: ClusterEvent[];
+}
+
+export interface MetricSeries {
+  bucket_seconds: number;
+  vm: { t: string; cpu_pct: number | null; mem_bytes: number | null; mem_total: number | null }[];
+  cluster: { t: string; active: number | null; desired: number | null; demand: number | null; runnable: number | null }[];
+  containers: Record<string, { t: string; cpu_pct: number | null; mem_bytes: number | null }[]>;
+}
+
+export interface SchedulerJob {
+  rank: number;
+  job_id: string;
+  status: JobStatus;
+  strategy: Strategy;
+  mode: Mode;
+  priority: 0 | 1 | 2;
+  deadline_at: string | null;
+  max_parallel: number;
+  created_at: string;
+  source: string | null;
+  tasks: Record<"pending" | "queued" | "running" | "completed" | "dead", number>;
+  remaining_frames: number;
+  estimate_seconds: number | null;
+  estimated_finish: string | null;
+  at_risk: boolean | null;
+}
+
+export interface SchedulerQueue {
+  jobs: SchedulerJob[];
+  demand: number;
+  runnable_tasks: number;
+  running_tasks: number;
+  fps_per_worker: number | null;
+  ordering: string;
+}
+
+export interface JobOptions {
+  strategy: Strategy;
+  segment_seconds: number;
+  mode: Mode;
+  priority: PriorityName;
+  deadline_minutes: number | null;
 }
 
 export class ApiError extends Error {
@@ -171,12 +298,21 @@ export const api = {
   },
   job: (id: string) => request<JobDetail>(`/jobs/${id}`),
   jobLog: (id: string) => request<string>(`/jobs/${id}/log?lines=120`),
-  createJob: (input_asset_id: string, params: CompressParams, strategy: Strategy, segment_seconds: number) =>
+  createJob: (input_asset_id: string, params: CompressParams, opts: JobOptions) =>
     request<Job>("/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "compress", input_asset_id, params, strategy, segment_seconds }),
+      body: JSON.stringify({ type: "compress", input_asset_id, params, ...opts }),
     }),
+  cluster: () => request<Cluster>("/cluster"),
+  setPolicy: (p: Policy) =>
+    request<Policy>("/cluster/policy", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(p),
+    }),
+  metrics: (minutes = 15) => request<MetricSeries>(`/metrics?minutes=${minutes}`),
+  schedulerQueue: () => request<SchedulerQueue>("/scheduler/queue"),
   cancelJob: (id: string) => request<JobDetail>(`/jobs/${id}/cancel`, { method: "POST" }),
   pauseJob: (id: string) => request<JobDetail>(`/jobs/${id}/pause`, { method: "POST" }),
   resumeJob: (id: string) => request<JobDetail>(`/jobs/${id}/resume`, { method: "POST" }),

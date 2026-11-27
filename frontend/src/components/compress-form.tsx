@@ -2,13 +2,18 @@
 
 import { Play } from "lucide-react";
 import { useState } from "react";
-import { api, type CompressParams, type Media, type Strategy } from "@/lib/api";
+import { api, type CompressParams, type Media, type Mode, type PriorityName, type Strategy } from "@/lib/api";
 import { Button, ErrorNote } from "./ui";
 
 const PRESETS: CompressParams["preset"][] = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"];
 const HEIGHTS: NonNullable<CompressParams["max_height"]>[] = [240, 360, 480, 720, 1080];
 const AUDIO: CompressParams["audio_bitrate_k"][] = [64, 96, 128, 160];
 const SEGMENT_SECONDS = [2, 4, 6, 10, 15, 30];
+const MODES: [Mode, string, string][] = [
+  ["economy", "Economy", "1 task at a time · least resources"],
+  ["balanced", "Balanced", "up to 2 in parallel"],
+  ["turbo", "Turbo", "up to 3 in parallel"],
+];
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -28,6 +33,9 @@ export function CompressForm({ asset, onCreated }: { asset: Media; onCreated: ()
   const [params, setParams] = useState<CompressParams>({ crf: 28, preset: "veryfast", max_height: null, audio_bitrate_k: 96 });
   const [strategy, setStrategy] = useState<Strategy>("single");
   const [segmentSeconds, setSegmentSeconds] = useState(6);
+  const [mode, setMode] = useState<Mode>("balanced");
+  const [priority, setPriority] = useState<PriorityName>("normal");
+  const [deadline, setDeadline] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof CompressParams>(k: K, v: CompressParams[K]) => setParams((p) => ({ ...p, [k]: v }));
@@ -38,7 +46,13 @@ export function CompressForm({ asset, onCreated }: { asset: Media; onCreated: ()
     setBusy(true);
     setError(null);
     try {
-      await api.createJob(asset.id, params, strategy, segmentSeconds);
+      await api.createJob(asset.id, params, {
+        strategy,
+        segment_seconds: segmentSeconds,
+        mode,
+        priority,
+        deadline_minutes: deadline,
+      });
       onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -89,6 +103,48 @@ export function CompressForm({ asset, onCreated }: { asset: Media; onCreated: ()
             </span>
           </div>
         )}
+      </div>
+      {strategy === "segmented" && (
+        <div className="border-b border-line py-3">
+          <div className="mb-2 flex items-baseline justify-between">
+            <span className="text-[13px] font-medium">Processing mode</span>
+            <span className="font-mono text-[11px] text-muted">max parallel tasks for this job</span>
+          </div>
+          <div className="grid grid-cols-3 border border-sand" role="radiogroup" aria-label="Processing mode">
+            {MODES.map(([value, label, hint]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={mode === value}
+                onClick={() => setMode(value)}
+                className={`px-3 py-2 text-left transition-colors ${mode === value ? "bg-espresso text-surface" : "bg-surface hover:bg-bg"}`}
+              >
+                <div className="text-[13px] font-medium">{label}</div>
+                <div className={`font-mono text-[10.5px] ${mode === value ? "text-sand" : "text-muted"}`}>{hint}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-x-6">
+        <Field label="Priority">
+          <select className={selectCls} value={priority} onChange={(e) => setPriority(e.target.value as PriorityName)}>
+            <option value="low">Low</option>
+            <option value="normal">Normal</option>
+            <option value="high">High</option>
+          </select>
+        </Field>
+        <Field label="Deadline" hint={deadline ? "earliest-deadline-first" : undefined}>
+          <select className={selectCls} value={deadline ?? ""} onChange={(e) => setDeadline(e.target.value ? Number(e.target.value) : null)}>
+            <option value="">None</option>
+            {[1, 2, 5, 10, 30, 60].map((m) => (
+              <option key={m} value={m}>
+                within {m} min
+              </option>
+            ))}
+          </select>
+        </Field>
       </div>
       <Field label="Quality (CRF)" hint={`${params.crf} · ${params.crf <= 23 ? "high quality" : params.crf <= 29 ? "balanced" : "small file"}`}>
         <input

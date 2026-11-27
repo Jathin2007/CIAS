@@ -13,8 +13,11 @@ and `docs/implementation-checklist.md` for what is done vs planned.
   built from validated Pydantic fields (`schemas.CompressParams` is an allowlist). No `shell=True`.
 - **Paths come from server-generated UUIDs** and go through `storage.resolve()`, which rejects
   anything outside the media root. Uploaded filenames are display-only.
-- **Docker socket is never mounted** into the API, worker or frontend. The Phase 3 controller
-  will be a separate, allowlisted service. The LLM never gets infrastructure access.
+- **Docker access is host-equivalent.** Only `docker-proxy` mounts the socket; only `controller`
+  talks to the proxy (internal `rg-control` network). `orchestration/docker_api.py` is the only
+  Docker client: fixed operations, a hardened worker template, and a label check before every
+  mutating call. Never add a generic request method, never expose it via the API, never let an
+  LLM reach it.
 - **Do not touch non-RenderGrid containers, volumes or Ollama models.** Other projects run on this
   Docker host (`steward-main`, `micro-service`). Ports 8000/8080 are theirs — our API is on 8100.
 - Never `docker compose down -v` (deletes user data). `scripts/stop.sh` preserves volumes.
@@ -33,7 +36,8 @@ backend/            FastAPI app + worker (one image: rendergrid/python:dev)
     api/            routes: system (health, overview), media, jobs
     services/       job lifecycle (claim/lease/reap/finish) and media ingest/delete
     media/          ffprobe + ffmpeg wrappers (progress, cancel, timeout)
-    worker.py       queue consumer, heartbeat, reaper  → python -m rendergrid.worker
+    worker.py       claims tasks from the scheduler, heartbeat, reaper, drain → python -m rendergrid.worker
+    orchestration/  controller (autoscale, health, metrics), policy.py (pure decisions), docker_api.py
     models.py       SQLAlchemy models; migrations in backend/alembic/versions
   tests/            pytest — runs against real Postgres/Redis/FFmpeg in the api container
 frontend/           Next.js 16 (App Router), Tailwind 4, Recharts; all data pages are client components
@@ -48,7 +52,7 @@ workers/ orchestration/ ai/ monitoring/ infrastructure/ benchmarks/  — reserve
 ./scripts/start.sh                    # build + start, creates .env on first run
 ./scripts/stop.sh                     # stop, keep data
 ./scripts/smoke-test.sh               # live end-to-end (SMOKE_STRATEGY=segmented for parallel)
-./scripts/workers.sh 3                # run 1–3 worker containers
+./scripts/workers.sh 2                # pin the pool at 1–3 workers; `auto` restores autoscaling
 ./scripts/compare-strategies.sh video.mp4 6 medium   # measured single vs segmented
 docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
 ```
@@ -69,16 +73,24 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
   concat + mux; verifies output frame count == source frame count).
 - Task states: `pending → queued → running → completed`, or `dead` (dead-letter). Job states:
   `queued → running ⇄ paused → completed | failed | cancelled`.
-- Redis list `rg:queue:tasks` only carries task IDs (at-least-once). A worker must win
-  `UPDATE tasks … WHERE status='queued' AND job active` to run a task, renews a 30 s lease every 5 s,
-  and every write is fenced on `worker_id` + `status='running'`. `(job_id, kind, seq)` is unique.
+- Scheduling (Phase 3): workers call `claim_next`, one SQL statement that picks the next task by
+  priority → earliest deadline → oldest job, respects the job's `max_parallel` (mode: economy 1,
+  balanced 2, turbo 3), and locks task + job row (`FOR UPDATE … SKIP LOCKED`). Redis `rg:doorbell`
+  only wakes idle workers. Leases are 30 s, renewed every 5 s; every write is fenced on
+  `worker_id` + `status='running'`. `(job_id, kind, seq)` is unique.
 - Dispatcher/reaper (one worker per 5 s, Redis lock): requeues expired leases with exponential
   backoff up to `max_attempts` (3), then dead-letters; promotes ready assemblies; re-sends due tasks.
 - FFmpeg exit code > 0 is deterministic → dead immediately. Killed by signal (< 0) or unexpected
   worker errors → retried. A dead task fails its job; `POST /jobs/{id}/retry` resumes from the
   checkpoint (completed tasks and their files are reused).
 - Pause takes effect at task boundaries; cancel stops running FFmpeg processes within ~1 s.
-- Workers: `./scripts/workers.sh N` (1–3) until the Phase 3 controller scales automatically.
+- Controller (every 5 s): demand = Σ_jobs min(max_parallel, running + runnable). Scale up one
+  worker per tick if VM memory/CPU allow; scale down after 30 s of surplus by draining an idle
+  worker (never a busy one); kill + replace workers without a heartbeat; on a container exit,
+  release its tasks immediately (`release_dead_worker`). Deadline at risk → max_parallel 3.
+  Policy (autoscale, min, max ≤ 3) lives in `cluster_policy`; decisions in `cluster_events`.
+- Worker IDs are `<container short id>-<suffix>`; managed containers are `rendergrid-mw-*`, labelled
+  `com.rendergrid.managed-by=controller`, with inherited compose labels blanked.
 
 ## Style
 

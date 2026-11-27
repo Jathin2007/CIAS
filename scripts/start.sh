@@ -7,7 +7,7 @@ if [[ ! -f .env ]]; then
   sed -i '' "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" .env
   echo "Created .env with a generated database password."
 fi
-docker compose up --build -d
+docker compose up --build -d --remove-orphans
 echo "Waiting for the API to become healthy…"
 for _ in $(seq 1 60); do
   if curl -fsS -m 2 "http://localhost:${RG_API_PORT:-8100}/api/v1/health" >/dev/null 2>&1; then

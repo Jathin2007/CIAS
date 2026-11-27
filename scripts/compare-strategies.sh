@@ -9,11 +9,11 @@ API="http://localhost:${RG_API_PORT:-8100}/api/v1"
 VIDEO="${1:?usage: $0 video.mp4 [segment_seconds] [preset]}"
 SEG="${2:-6}"
 PRESET="${3:-veryfast}"
-WORKERS=$(docker compose ps -q worker | wc -l | tr -d ' ')
+WORKERS=$(curl -fsS "$API/cluster" | python3 -c "import sys,json;s=json.load(sys.stdin)['state'] or {};print(sum(1 for w in s.get('workers',[]) if w['health']=='healthy'))")
 
 ASSET=$(curl -fsS -F "file=@$VIDEO;type=video/mp4" "$API/media" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
 run() { # strategy
-  local body="{\"input_asset_id\":\"$ASSET\",\"strategy\":\"$1\",\"segment_seconds\":$SEG,\"params\":{\"crf\":26,\"preset\":\"$PRESET\"}}"
+  local body="{\"input_asset_id\":\"$ASSET\",\"strategy\":\"$1\",\"segment_seconds\":$SEG,\"mode\":\"turbo\",\"params\":{\"crf\":26,\"preset\":\"$PRESET\"}}"
   local job; job=$(curl -fsS -H 'Content-Type: application/json' -d "$body" "$API/jobs" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
   while :; do
     s=$(curl -fsS "$API/jobs/$job" | python3 -c "import sys,json;print(json.load(sys.stdin)['status'])")

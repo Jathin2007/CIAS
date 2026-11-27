@@ -8,7 +8,10 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 2 (distributed execution).** You can upload a real video, compress it in one pass
+> **Status: Phase 3 (intelligent infrastructure).** A controller now scales 1–3 worker containers
+> to measured demand, replaces crashed or silent workers, drains idle ones, and schedules work by
+> priority, deadline and per-job mode (Economy/Balanced/Turbo), with live VM and container metrics.
+> Earlier phases: You can upload a real video, compress it in one pass
 > or as frame-exact segments encoded in parallel by up to 3 worker containers, and play or download
 > the verified output. Failed or killed workers are recovered automatically, finished segments are
 > reused, and tasks that keep failing go to a dead-letter list. Measured results are in
@@ -31,7 +34,7 @@ the demo and smoke scripts.
 ```bash
 ./scripts/smoke-test.sh     # end-to-end: upload → compress → download → verify
 SMOKE_STRATEGY=segmented ./scripts/smoke-test.sh   # same, using parallel segments
-./scripts/workers.sh 3      # run 1–3 worker containers (manual until Phase 3)
+./scripts/workers.sh 2      # pin the pool at N workers; `./scripts/workers.sh auto` to autoscale
 ./scripts/healthcheck.sh    # container, worker, queue and Ollama status
 ./scripts/demo-prep.sh      # preflight + start + sample videos + smoke test
 ./scripts/stop.sh           # stop; database, queue and media volumes are kept

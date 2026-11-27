@@ -46,11 +46,20 @@
 - [x] Browser check of segment map, worker timeline, task table and output player
 
 ## Phase 3 — Intelligent infrastructure
-- [ ] Controller service behind an allowlisting Docker socket proxy (RenderGrid-labelled resources only)
-- [ ] Autoscaling 1–3 workers from backlog + CPU/memory, hysteresis and cooldown
-- [ ] Health checks, missed-heartbeat detection, worker replacement, graceful drain
-- [ ] Economy / Balanced / Turbo modes; priority and deadline scheduling
-- [ ] Docker stats in Command Center; scaling/recovery event log; Worker Cluster page
+- [x] `controller` service; Docker only via `docker-proxy` (tecnativa v0.5.0) on an internal network
+- [x] Allowlisted Docker client: fixed operations, hardened worker template, label ownership check, compose labels neutralised
+- [x] Autoscaling 1–3 workers from measured demand; one step per tick; VM memory/CPU guards
+- [x] Hysteresis (30 s surplus) and cooldowns; scale-down drains idle workers only, never busy ones
+- [x] Worker registration via heartbeats; missed-heartbeat kill + replace; failed container → replace + immediate task release
+- [x] Economy / Balanced / Turbo as per-job parallelism caps enforced in the scheduler
+- [x] Priority and earliest-deadline-first ordering; deadline-at-risk escalation from measured throughput
+- [x] Operator policy (autoscale, min, max) with validation and audit events
+- [x] Live metrics: Docker VM CPU/memory, per-container CPU/memory, pool vs demand series (2 h retention)
+- [x] UI: Worker Cluster and Smart Scheduler pages; Command Center resource summary; job page shows mode/priority/deadline
+- [x] 67 pytest tests (policy rules, scheduler ordering/caps, Docker client guards, release of dead workers, metrics)
+- [x] Live: scale 1→3 under a turbo job, drain back to 1, SIGKILL of a busy worker healed in one tick (5 s)
+- [ ] macOS host metrics (needs a native agent; shown as unavailable)
+- [ ] Priority aging (strict priority can starve low-priority jobs)
 
 ## Phase 4 — AI integration
 - [ ] Ollama client (1 concurrent, 4096 ctx, timeout, keep-alive), availability fallback

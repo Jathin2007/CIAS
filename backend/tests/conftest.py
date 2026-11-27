@@ -48,7 +48,7 @@ def schema():
 @pytest.fixture(autouse=True)
 def clean_state(schema):
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE job_events, tasks, jobs, media_assets CASCADE"))
+        conn.execute(text("TRUNCATE job_events, tasks, jobs, media_assets, cluster_events, metric_samples CASCADE"))
     get_redis().flushdb()
     yield
 

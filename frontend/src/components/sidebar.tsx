@@ -41,8 +41,8 @@ const SECTIONS: { title: string; items: Item[] }[] = [
   {
     title: "Infrastructure",
     items: [
-      { label: "Worker Cluster", icon: Boxes, phase: 3 },
-      { label: "Smart Scheduler", icon: CalendarClock, phase: 3 },
+      { label: "Worker Cluster", href: "/cluster", icon: Boxes },
+      { label: "Smart Scheduler", href: "/scheduler", icon: CalendarClock },
       { label: "Storage Manager", icon: HardDrive, phase: 5 },
     ],
   },
@@ -173,7 +173,7 @@ export function Sidebar() {
         </div>
         <div className="mt-4 flex items-center gap-2 border-t border-line px-3 pt-4 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          Phase 2 · v0.2.0
+          Phase 3 · v0.3.0
         </div>
       </aside>
     </>

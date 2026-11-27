@@ -3,9 +3,52 @@
 import Link from "next/link";
 import { CompressionChart } from "@/components/compression-chart";
 import { Empty, ErrorNote, PageHeader, Section, Stat, StatusBadge } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, type Overview } from "@/lib/api";
 import { bytes, relative, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
+
+function ResourceSummary({ cluster }: { cluster: Overview["cluster"] }) {
+  if (!cluster.controller_online || !cluster.vm) {
+    return (
+      <p className="border-l-2 border-terracotta pl-3 text-[12px] text-muted">
+        Controller offline: container and VM metrics are unavailable until it reports again.
+      </p>
+    );
+  }
+  const vm = cluster.vm;
+  const used = vm.mem_total && vm.mem_available != null ? vm.mem_total - vm.mem_available : null;
+  return (
+    <div className="space-y-2">
+      <div className="eyebrow">Docker VM (measured by the controller)</div>
+      <table className="w-full text-[13px]">
+        <tbody>
+          <tr className="border-b border-line">
+            <td className="py-1.5 text-muted">CPU (all containers)</td>
+            <td className="py-1.5 text-right font-mono tabular">{vm.cpu_pct != null ? `${vm.cpu_pct.toFixed(0)}%` : "—"}</td>
+          </tr>
+          <tr className="border-b border-line">
+            <td className="py-1.5 text-muted">Memory</td>
+            <td className="py-1.5 text-right font-mono tabular">
+              {bytes(used)} / {bytes(vm.mem_total)}
+            </td>
+          </tr>
+          <tr className="border-b border-line">
+            <td className="py-1.5 text-muted">Workers</td>
+            <td className="py-1.5 text-right font-mono tabular">
+              {cluster.active} active · {cluster.desired} desired
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="text-[11.5px] text-muted">
+        {cluster.host?.reason}{" "}
+        <Link href="/cluster" className="underline decoration-sand underline-offset-4 hover:text-ink">
+          Worker Cluster →
+        </Link>
+      </p>
+    </div>
+  );
+}
 
 export default function CommandCenter() {
   const { data, error } = usePoll(api.overview, 3000);
@@ -133,10 +176,7 @@ export default function CommandCenter() {
                   ))}
                 </tbody>
               </table>
-              <p className="border-l-2 border-sand pl-3 text-[12px] text-muted">
-                Container CPU and memory metrics: <span className="text-ink">not yet available</span>.{" "}
-                {data?.container_metrics.reason}
-              </p>
+              <ResourceSummary cluster={data!.cluster} />
             </div>
           ) : (
             <Empty>Loading…</Empty>

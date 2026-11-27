@@ -21,6 +21,8 @@ class CompressParams(BaseModel):
 
 
 Strategy = Literal["single", "segmented"]
+Mode = Literal["economy", "balanced", "turbo"]
+Priority = Literal["low", "normal", "high"]
 
 
 class JobCreate(BaseModel):
@@ -31,6 +33,18 @@ class JobCreate(BaseModel):
     params: CompressParams = CompressParams()
     strategy: Strategy = "single"
     segment_seconds: int = Field(6, ge=2, le=60, description="Target segment length (segmented only)")
+    mode: Mode = Field("balanced", description="economy: 1 task at a time · balanced: 2 · turbo: 3")
+    priority: Priority = "normal"
+    deadline_minutes: int | None = Field(None, ge=1, le=1440,
+                                         description="Optional deadline; jobs are ordered earliest-deadline-first")
+
+
+class PolicyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    autoscale: bool
+    min_workers: int = Field(ge=0, le=3)
+    max_workers: int = Field(ge=1, le=3)
 
 
 class MediaOut(BaseModel):
@@ -113,6 +127,10 @@ class JobOut(BaseModel):
     strategy: str
     segment_seconds: int | None
     total_frames: int | None
+    mode: str = "balanced"
+    priority: int = 1
+    deadline_at: datetime | None = None
+    max_parallel: int = 2
     params: dict
     progress: float = 0.0
     task_counts: TaskCounts = TaskCounts()

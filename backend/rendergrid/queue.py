@@ -1,18 +1,22 @@
-"""Redis dispatch queue.
+"""Redis signalling for workers.
 
-Postgres is the source of truth for task state; Redis only carries task IDs to
-wake workers. Delivery is at-least-once: duplicates are harmless because a
-worker must atomically claim the task row (status queued → running) before
-doing any work, and the dispatcher re-sends anything Redis may have lost.
+Phase 3: Postgres decides *which* task runs next (priority, deadline, per-job
+parallelism caps — see services/jobs.claim_next). Redis is only a doorbell that
+wakes idle workers early; without it they still poll every couple of seconds.
+Worker heartbeats, drain requests and the controller's published state also live here.
 """
+
+import json
 
 import redis
 
 from rendergrid.config import get_settings
 
-TASK_QUEUE = "rg:queue:tasks"
+DOORBELL = "rg:doorbell"
 WORKER_KEY_PREFIX = "rg:worker:"
+DRAIN_KEY_PREFIX = "rg:drain:"
 REAPER_LOCK = "rg:lock:reaper"
+CLUSTER_STATE = "rg:cluster:state"
 
 _client: redis.Redis | None = None
 
@@ -24,16 +28,18 @@ def get_redis() -> redis.Redis:
     return _client
 
 
-def enqueue(r: redis.Redis, task_id: str) -> None:
-    r.rpush(TASK_QUEUE, task_id)
+def ring(r: redis.Redis, n: int = 1) -> None:
+    """Wake up to n idle workers. Bounded so the list can never grow."""
+    if n <= 0:
+        return
+    pipe = r.pipeline()
+    pipe.lpush(DOORBELL, *(["1"] * min(n, 8)))
+    pipe.ltrim(DOORBELL, 0, 15)
+    pipe.execute()
 
 
-def queue_length(r: redis.Redis) -> int:
-    return int(r.llen(TASK_QUEUE))
-
-
-def is_queued(r: redis.Redis, task_id: str) -> bool:
-    return r.lpos(TASK_QUEUE, task_id) is not None
+def wait_for_bell(r: redis.Redis, timeout: int = 2) -> None:
+    r.blpop([DOORBELL], timeout=timeout)
 
 
 def list_workers(r: redis.Redis) -> list[dict]:
@@ -44,3 +50,20 @@ def list_workers(r: redis.Redis) -> list[dict]:
             data["ttl_s"] = r.ttl(key)
             workers.append(data)
     return sorted(workers, key=lambda w: w.get("started_at", ""))
+
+
+def request_drain(r: redis.Redis, worker_id: str, ttl: int = 600) -> None:
+    r.set(DRAIN_KEY_PREFIX + worker_id, "1", ex=ttl)
+
+
+def drain_requested(r: redis.Redis, worker_id: str) -> bool:
+    return bool(r.exists(DRAIN_KEY_PREFIX + worker_id))
+
+
+def publish_cluster_state(r: redis.Redis, state: dict, ttl: int = 30) -> None:
+    r.set(CLUSTER_STATE, json.dumps(state, default=str), ex=ttl)
+
+
+def cluster_state(r: redis.Redis) -> dict | None:
+    raw = r.get(CLUSTER_STATE)
+    return json.loads(raw) if raw else None

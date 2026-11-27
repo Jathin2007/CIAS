@@ -1,10 +1,13 @@
 """Media worker process.
 
-Loop: pop a task ID from Redis → atomically claim the task row → execute it with
-bounded FFmpeg threads → verify the result → record it (fenced on ownership).
-A heartbeat thread publishes worker state to Redis (TTL key) and renews the task
-lease. One worker at a time also runs the dispatcher/reaper. SIGTERM triggers a
-graceful stop: the current task finishes, no new task is taken.
+Loop: ask the scheduler (Postgres) for the highest-ranked runnable task → claim it
+atomically → execute it with bounded FFmpeg threads → verify the result → record it
+(fenced on ownership). When idle, wait on the Redis doorbell (≤ 2 s). A heartbeat
+thread publishes worker state to Redis (TTL key) and renews the task lease. One
+worker at a time also runs the dispatcher/reaper.
+
+Graceful stop: SIGTERM, or a drain request from the controller, means the current
+task finishes and no new task is taken; then the process exits.
 
 Task kinds:
   transcode      whole file in one pass (strategy = single)
@@ -70,7 +73,8 @@ class Worker:
             "id": self.id,
             "hostname": socket.gethostname(),
             "pid": os.getpid(),
-            "state": "busy" if self.current_task else ("stopping" if self.stop.is_set() else "idle"),
+            "state": "busy" if self.current_task else ("draining" if self.stop.is_set() else "idle"),
+            "container": socket.gethostname(),
             "current_task": self.current_task or "",
             "current_kind": self.current_kind,
             "current_job": self.current_job,
@@ -107,11 +111,23 @@ class Worker:
 
     # ---- task execution ----------------------------------------------------------
     def process(self, task_id: uuid.UUID) -> str | None:
-        """Claim and run one task. Returns its resulting status, or None if not claimed."""
+        """Claim a specific task and run it. Returns its resulting status, or None if not claimed."""
         with SessionLocal() as db:
             task = svc.claim(db, task_id, self.id)
-            if task is None:
-                return None
+        return self._execute(task) if task else None
+
+    def process_next(self) -> str | None:
+        """Claim the scheduler's next task and run it. Returns None when nothing is runnable."""
+        with SessionLocal() as db:
+            task = svc.claim_next(db, self.id)
+            if task is not None and svc.claimable_count(db) > 0:
+                queue.ring(self.r)  # more work waiting: wake another idle worker now
+        return self._execute(task) if task else None
+
+    def _execute(self, task: Task) -> str | None:
+        task_id = task.id
+        with SessionLocal() as db:
+            task = db.get(Task, task_id)
             job = db.get(Job, task.job_id)
             ctx = TaskContext(
                 task=task, job_id=job.id, src=storage.resolve(job.input_asset.stored_path),
@@ -283,16 +299,13 @@ class Worker:
         try:
             while not self.stop.is_set():
                 try:
+                    if queue.drain_requested(self.r, self.id):
+                        log.info("drain requested by controller; exiting after no task in progress")
+                        self.stop.set()
+                        break
                     self.maybe_reap()
-                    item = self.r.blpop([queue.TASK_QUEUE], timeout=2)
-                    if item is None:
-                        continue
-                    try:
-                        task_id = uuid.UUID(item[1])
-                    except ValueError:
-                        log.warning("discarding malformed queue entry %r", item[1])
-                        continue
-                    self.process(task_id)
+                    if self.process_next() is None:
+                        queue.wait_for_bell(self.r, timeout=2)
                 except Exception:
                     log.exception("worker loop error; backing off")
                     self.stop.wait(2)
@@ -303,18 +316,15 @@ class Worker:
             log.info("worker %s stopped", self.id)
 
     def drain(self, max_tasks: int = 1000) -> int:
-        """Process queued tasks in-process until the queue is empty (used by tests)."""
+        """Run runnable tasks in-process until none are left (used by tests)."""
         n = 0
         while n < max_tasks:
-            item = self.r.lpop(queue.TASK_QUEUE)
-            if item is None:
+            if self.process_next() is None:
                 with SessionLocal() as db:
                     svc.reap(db, self.r)
-                item = self.r.lpop(queue.TASK_QUEUE)
-                if item is None:
+                if self.process_next() is None:
                     return n
-            if self.process(uuid.UUID(item)) is not None:
-                n += 1
+            n += 1
         return n
 
 

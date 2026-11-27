@@ -1,6 +1,6 @@
 # RenderGrid AI — Architecture
 
-Status: Phases 1–2 implemented. Later phases are described as plans and labelled as such.
+Status: Phases 1–3 implemented. Later phases are described as plans and labelled as such.
 
 ## 1. Context and constraints
 
@@ -24,14 +24,17 @@ documentation says so wherever it matters.
 ## 2. Topology
 
 ```
- Browser ──► frontend (Next.js, :3000) ─┐            rg-edge network
+ Browser ──► frontend (Next.js, :3000) ─┐                              rg-edge network
      │                                   │
      └──── XHR/fetch ──► api (FastAPI, 127.0.0.1:8100) ──► Ollama on macOS host (probe only)
                             │        │
                  rg-data (internal, no published ports)
                             │        │
-                       postgres   redis  ◄── worker (python -m rendergrid.worker)
-                            └── rg-media volume (/data) shared by api + worker ──┘
+                       postgres   redis  ◄── rendergrid-mw-* workers (1–3, created by the controller)
+                            │        │
+                            └─ controller ──► docker-proxy ──► /var/run/docker.sock
+                                         rg-control (internal: controller ↔ proxy only)
+   rg-media volume (/data) is shared by api and workers.
 ```
 
 | Service | Image | Limits | Published |
@@ -39,18 +42,21 @@ documentation says so wherever it matters.
 | postgres | postgres:16 | 512 MiB, 1 CPU | no |
 | redis | redis:7 (AOF, noeviction, 96 MiB) | 160 MiB, 0.5 CPU | no |
 | api | rendergrid/python:dev | 768 MiB, 1 CPU | 127.0.0.1:8100 |
-| worker × 1–3 | rendergrid/python:dev | 1 GiB, 2 CPU, FFmpeg threads = 2 each | no |
+| worker × 1–3 (rendergrid-mw-*) | rendergrid/python:dev, created by the controller | 1 GiB, 2 CPU, PIDs 256, read-only root, no capabilities | no |
+| controller | rendergrid/python:dev | 192 MiB, 0.5 CPU, read-only root | no |
+| docker-proxy | tecnativa/docker-socket-proxy:v0.5.0 | 64 MiB, 0.25 CPU, read-only root | no |
 | frontend | rendergrid/frontend:dev (Next standalone) | 384 MiB, 1 CPU | 127.0.0.1:3000 |
 
-The worker sits only on the internal network: it can reach Postgres and Redis and nothing else.
-No container mounts the Docker socket.
+Workers sit only on the internal network: they can reach Postgres and Redis and nothing else.
+Only `docker-proxy` mounts the Docker socket, and only the controller can reach the proxy.
 
 ## 3. Key decisions
 
 ### ADR-1: Modular monolith with a custom queue, not Celery
 
-**Decision.** One Python package serves both the API and the worker. Dispatch uses a Redis list
-plus Postgres row state; Celery is not used.
+**Decision.** One Python package serves the API, the workers and the controller. Dispatch uses
+Postgres row state; Celery is not used. In Phase 3 the Redis list became a doorbell only (see
+ADR-9).
 
 **Why.** Phases 2–5 need things Celery hides or makes awkward: explicit leases, worker heartbeats
 the UI can display, fencing tokens, a visible dead-letter state, and controller-driven scaling
@@ -106,11 +112,17 @@ through Next.js rewrites, which buffer or limit large multipart bodies. The API 
 
 ### ADR-5: Honest monitoring
 
-The Command Center shows only measured values: job counts from Postgres, the queue length from
-Redis, workers from heartbeat keys, and storage from `statvfs` on the media volume. The storage
-figure is labelled as the **Docker VM** volume, not the macOS disk. The AI status comes from a real
-`GET /api/tags` probe with a measured latency. Container CPU and memory are shown as
-*not available* until the Phase 3 controller reads Docker stats.
+The Command Center shows only measured values:
+- job and task counts from Postgres
+- workers from heartbeat keys
+- storage from `statvfs` on the media volume
+- AI status from a real `GET /api/tags` probe with its measured latency
+- since Phase 3, CPU and memory for the Docker VM (`/proc`) and for each container (Docker stats
+  API), sampled by the controller
+
+Every figure names its scope. Storage and CPU/memory describe the **Docker VM**, not macOS. macOS
+host metrics are shown as unavailable because a container cannot observe them. If the controller
+stops publishing, the UI says "controller offline" rather than showing stale numbers.
 
 ### ADR-6: Frame-exact segmentation by seeking, not by pre-splitting (Phase 2)
 
@@ -161,6 +173,63 @@ Cancel ends the job immediately, and every running FFmpeg process notices within
 terminated. Every write by a worker whose lease was taken over is rejected (fencing), and partial
 files are named per worker, so a stale worker can never corrupt the new owner's output.
 
+### ADR-8: The controller is the only component with Docker access (Phase 3)
+
+Docker Engine access is equivalent to root on the host. RenderGrid restricts it in four layers:
+
+1. **Socket.** Only `docker-proxy` mounts it. The proxy allows container endpoints, `/info`,
+   `/_ping` and `/version`. It denies images, volumes, networks, `exec` start, build, system,
+   swarm, secrets, plugins and events. It is on the internal `rg-control` network, which only
+   the controller joins.
+2. **Code.** `orchestration/docker_api.py` is the only Docker client. It offers list, inspect,
+   stats, create-worker, stop, kill and remove, and nothing generic. Workers come from one
+   hard-coded template:
+   - unprivileged, all capabilities dropped, `no-new-privileges`
+   - read-only root with a `noexec` `/tmp`, run as UID 10001
+   - 1 GiB memory with no swap, 2 CPUs, 256 PIDs
+   - only the media volume mounted, internal network only, no restart policy
+   - environment copied from an allowlist
+3. **Ownership.** Every stop, kill or remove first inspects the target. It refuses any container
+   without the three `com.rendergrid.*` controller labels. Inherited `com.docker.compose.*`
+   labels are blanked, so Compose never adopts or removes a worker.
+4. **Reachability.** The controller has no ports and accepts no commands. It reads one validated
+   policy row from Postgres. The API, the frontend and (in Phase 4) the language model can change
+   only that row (autoscale, min 0–3, max 1–3).
+
+**Limitation, stated plainly.** The proxy cannot inspect a create request's body. A compromised
+controller could therefore still create a privileged container through it. Layer 2 is the real
+guard against that.
+
+### ADR-9: Scheduling lives in Postgres; autoscaling follows measured demand (Phase 3)
+
+**Scheduler.** `claim_next` is one SQL statement:
+- It orders tasks by job priority, then earliest deadline (EDF), then oldest job. Within a job it
+  takes assembly first, then segments in order, then audio.
+- It skips jobs already running `max_parallel` tasks. The mode sets the cap: economy 1,
+  balanced 2, turbo 3.
+- It locks the task and the job row with `FOR UPDATE … SKIP LOCKED`, then re-counts the job's
+  running tasks. So concurrent workers cannot exceed a job's cap.
+
+Redis is now only a doorbell that wakes idle workers; they also poll every 2 s.
+
+**Demand.** demand = Σ over active jobs of min(max_parallel, running + runnable). The pool size
+follows from the demand, the policy and resource guards. The rules are in `policy.py`:
+- **Scale up:** one worker per tick, but not if the Docker VM would have less than 1.5 GiB free
+  after adding one, or if VM CPU is at or above 90%. Replacements below the minimum are never
+  blocked.
+- **Scale down:** only after 30 s of surplus and a 30 s cooldown, and only by draining an idle
+  worker. The worker exits after finishing; busy workers are never chosen.
+- **Health:** a worker with no heartbeat 45 s after it started is killed and replaced. When a
+  container exits unexpectedly, its tasks are released at once instead of waiting for the lease.
+
+**Deadlines.** A segmented job is escalated to turbo when its remaining frames, divided by
+(measured frames per second per worker × its cap), plus 5 s for assembly, times a 1.2 safety
+factor, would end after its deadline. The frames-per-second figure comes from recently completed
+segments. With no history, nothing is estimated and nothing is escalated.
+
+**Limitation.** Priority is strict, so a steady stream of high-priority work can starve
+low-priority jobs. Aging is not implemented.
+
 ## 4. Data model
 
 - `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
@@ -172,6 +241,10 @@ files are named per worker, so a stale worker can never corrupt the new owner's 
   status, params (frame range and rate), weight (share of job progress), progress, attempts and
   max_attempts, worker_id, lease_expires_at, available_at (retry backoff), error, and output path,
   bytes and frames. `(job_id, kind, seq)` is unique, which makes the task set idempotent.
+- Phase 3 adds `jobs.mode`, `priority`, `deadline_at` and `max_parallel`, and three tables:
+  - `cluster_policy`: a single row holding autoscale, min and max.
+  - `cluster_events`: scaling, health and lifecycle decisions.
+  - `metric_samples`: VM, container and cluster series, kept for 2 h.
 - `job_events`: append-only timeline per job (created, claimed, ffmpeg_started, completed, failed,
   cancelled, requeued, …). Phases 3 and 5 build the audit log and recovery metrics on top of it.
 
@@ -191,7 +264,6 @@ not a claim about multi-machine scaling.
 
 | Phase | Architectural change |
 |---|---|
-| 3 | `controller` service, the only component with Docker access. It sits behind a socket proxy restricted to container list/create/start/stop on resources labelled `com.rendergrid.role=media-worker`. Scaling uses queue depth plus CPU and memory, with hysteresis and cooldown, between 1 and 3 workers. Docker stats feed the Command Center. |
 | 4 | Ollama client with one concurrent request, a 4096-token context, a timeout and keep-alive. Context builders pass structured, size-bounded facts from the DB. LLM output must validate against strict schemas (workflow DAG) before any user-approved execution. |
 | 5 | Visual DAG builder (React Flow), Chaos Lab (stops only labelled test workers, with user confirmation), Benchmark Lab (stored, timestamped runs with CSV and HTML export), cost model with user-entered prices (always labelled hypothetical), authentication and RBAC, and audit log. |
 | 6 | Optional local Whisper transcription and transcript-grounded Q&A, one heavy AI task at a time. |

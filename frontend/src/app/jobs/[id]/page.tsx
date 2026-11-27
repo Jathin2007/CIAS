@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 import { SegmentMap, TaskTable, WorkerTimeline, shortWorker } from "@/components/task-views";
 import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section, StatusBadge } from "@/components/ui";
-import { api, contentUrl, type JobDetail, type Media } from "@/lib/api";
+import { api, contentUrl, PRIORITY_LABEL, type JobDetail, type Media } from "@/lib/api";
 import { bytes, duration, elapsed, reduction, resolution, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
 
@@ -148,7 +148,8 @@ export default function JobDetailPage() {
             <div className="col-span-2 pt-2 sm:col-span-4">
               <div className="mb-1.5 flex justify-between font-mono text-[11.5px] text-muted">
                 <span>
-                  {j.strategy} · crf {j.params.crf} · {j.params.preset} · {j.params.max_height ? `≤${j.params.max_height}p` : "original size"} · aac{" "}
+                  {j.strategy} · {j.mode} (≤{j.max_parallel} parallel) · {PRIORITY_LABEL[j.priority].toLowerCase()} priority
+                  {j.deadline_at ? ` · deadline ${time(j.deadline_at)}` : ""} · crf {j.params.crf} · {j.params.preset} · {j.params.max_height ? `≤${j.params.max_height}p` : "original size"} · aac{" "}
                   {j.params.audio_bitrate_k}k
                 </span>
                 <span className="tabular">{Math.round(j.progress * 100)}%</span>

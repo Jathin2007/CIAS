@@ -50,6 +50,15 @@ def probe_ollama() -> dict:
         return {"reachable": False, "model": settings.ollama_model, "error": exc.__class__.__name__}
 
 
+def _cluster_summary(r) -> dict:
+    state = queue.cluster_state(r)
+    if state is None:
+        return {"controller_online": False}
+    return {"controller_online": True, "desired": state["desired"], "active": state["active"],
+            "demand": state["demand"], "vm": state["vm"], "host": state["host"],
+            "containers": state["containers"], "summary": state["summary"]}
+
+
 @router.get("/system/overview")
 def overview(db: Session = Depends(get_db)):
     r = queue.get_redis()
@@ -89,7 +98,7 @@ def overview(db: Session = Depends(get_db)):
     return {
         "jobs": counts,
         "tasks": task_counts,
-        "queue": {"length": queue.queue_length(r)},
+        "queue": {"length": task_counts["queued"]},
         "workers": {
             "total": len(workers),
             "busy": sum(1 for w in workers if w.get("state") == "busy"),
@@ -116,6 +125,5 @@ def overview(db: Session = Depends(get_db)):
         "recent_events": [
             {"ts": e.ts, "kind": e.kind, "message": e.message, "job_id": str(e.job_id)} for e in events
         ],
-        "container_metrics": {"available": False,
-                              "reason": "Container CPU/memory metrics arrive with the Phase 3 infrastructure controller."},
+        "cluster": _cluster_summary(r),
     }

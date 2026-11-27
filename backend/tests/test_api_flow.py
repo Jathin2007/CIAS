@@ -108,7 +108,7 @@ def test_single_strategy_flow(client, sample_video, tmp_path):
     job = create(client, asset["id"], params={"crf": 30, "preset": "veryfast", "max_height": 240})
     assert job["status"] == "queued" and job["strategy"] == "single"
     assert job["task_counts"]["queued"] == 1
-    assert queue.queue_length(queue.get_redis()) == 1
+    assert job["mode"] == "balanced" and job["max_parallel"] == 2
 
     assert Worker(worker_id="test-worker").drain() == 1
 
@@ -142,13 +142,11 @@ def test_segmented_flow_is_frame_exact_with_audio(client, db, sample_video):
     # 75 frames @25fps, 50-frame segments → 2 segments + audio + assemble
     assert job["total_frames"] == 75 and job["task_counts"]["total"] == 4
     assert job["task_counts"]["pending"] == 1  # assembly waits for its dependencies
-    assert queue.queue_length(queue.get_redis()) == 3
 
     # Two "workers" share the queue, as two containers would.
     w1, w2 = Worker(worker_id="w-one"), Worker(worker_id="w-two")
-    r = queue.get_redis()
-    assert w1.process(uuid.UUID(r.lpop(queue.TASK_QUEUE))) == "completed"
-    assert w2.process(uuid.UUID(r.lpop(queue.TASK_QUEUE))) == "completed"
+    assert w1.process_next() == "completed"
+    assert w2.process_next() == "completed"
     assert w1.drain() == 2  # remaining segment/audio, then the assembly it unlocked
 
     detail = client.get(f"/api/v1/jobs/{job['id']}").json()
@@ -193,7 +191,6 @@ def test_lease_expiry_requeues_and_checkpoint_keeps_finished_segments(client, sa
     asset = upload(client, sample_video).json()
     job = create(client, asset["id"], strategy="segmented", segment_seconds=2)
     r = queue.get_redis()
-    r.delete(queue.TASK_QUEUE)
     by_kind = {(t.kind, t.seq): t for t in tasks_of(db, job["id"])}
     seg0, seg1 = by_kind[("video_segment", 0)], by_kind[("video_segment", 1)]
 
@@ -226,7 +223,6 @@ def test_retries_exhausted_dead_letter_then_retry_job_from_checkpoint(client, sa
     asset = upload(client, sample_video).json()
     job = create(client, asset["id"], strategy="segmented", segment_seconds=2)
     r = queue.get_redis()
-    r.delete(queue.TASK_QUEUE)
     tasks = {(t.kind, t.seq): t for t in tasks_of(db, job["id"])}
     Worker(worker_id="w").process(tasks[("video_segment", 0)].id)
 
@@ -367,3 +363,19 @@ def test_delete_upload_removes_jobs_and_files(client, sample_video):
 @pytest.mark.parametrize("bad", ["not-a-uuid", "../../etc"])
 def test_invalid_ids_rejected(client, bad):
     assert client.get(f"/api/v1/media/{bad}").status_code in (404, 422)
+
+
+def test_controller_releases_tasks_of_a_dead_container_immediately(client, sample_video, db):
+    asset = upload(client, sample_video).json()
+    job = create(client, asset["id"], strategy="segmented", segment_seconds=2)
+    seg = next(t for t in tasks_of(db, job["id"]) if t.kind == "video_segment")
+    assert svc.claim(db, seg.id, "abcdef123456-x1y2z3") is not None  # lease still valid
+    other = next(t for t in tasks_of(db, job["id"]) if t.kind == "audio")
+    assert svc.claim(db, other.id, "999999999999-aaaaaa") is not None  # a different, live worker
+    out = svc.release_dead_worker(db, queue.get_redis(), "abcdef123456", "died (container exited)")
+    assert out["requeued"] == [str(seg.id)]
+    db.expire_all()
+    assert db.get(Task, seg.id).status == "queued"
+    assert db.get(Task, other.id).status == "running"  # untouched
+    with pytest.raises(ValueError):
+        svc.release_dead_worker(db, queue.get_redis(), "abc", "x")  # too short to be safe

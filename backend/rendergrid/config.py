@@ -32,6 +32,23 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # ---- Phase 3 controller (only the controller service uses these) ----
+    docker_url: str = "http://docker-proxy:2375"  # allowlisting socket proxy, never the raw socket
+    worker_image: str = "rendergrid/python:dev"
+    worker_network: str = "rendergrid_rg-data"
+    media_volume: str = "rendergrid_rg-media"
+    worker_memory_bytes: int = 1024 ** 3
+    worker_nano_cpus: int = 2_000_000_000
+    controller_tick_seconds: float = 5.0
+    scale_up_cooldown_seconds: float = 5.0
+    scale_down_delay_seconds: float = 30.0     # surplus must persist this long (hysteresis)
+    scale_down_cooldown_seconds: float = 30.0  # no scale-down within this long of any scaling
+    worker_start_grace_seconds: float = 45.0   # time allowed for a new worker's first heartbeat
+    drain_timeout_seconds: float = 120.0
+    vm_memory_reserve_bytes: int = 1536 * 1024 ** 2  # keep this much VM memory free after a scale-up
+    cpu_saturation_pct: float = 90.0
+    metrics_retention_hours: int = 2
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024

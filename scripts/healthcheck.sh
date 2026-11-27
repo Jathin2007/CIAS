@@ -14,4 +14,4 @@ print(f\"workers: {w['total']} ({w['busy']} busy, {w['idle']} idle)  queue: {d['
 ai = d['ai']
 print(f\"ollama: {'reachable' if ai['reachable'] else 'unreachable'} model={ai['model']} installed={ai.get('model_installed')}\")
 " 2>/dev/null || echo "overview unavailable"
-docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' $(docker compose ps -q) 2>/dev/null
+docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' $(docker compose ps -q) $(docker ps -q --filter label=com.rendergrid.managed-by=controller) 2>/dev/null

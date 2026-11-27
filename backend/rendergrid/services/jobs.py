@@ -20,13 +20,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import redis
-from sqlalchemy import and_, case, exists, func, select, update
+from sqlalchemy import and_, case, exists, func, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from rendergrid import queue
 from rendergrid.config import get_settings
 from rendergrid.media.probe import ProbeError, video_timing
-from rendergrid.models import Job, JobEvent, MediaAsset, Task
+from rendergrid.models import MODE_PARALLELISM, Job, JobEvent, MediaAsset, Task
 from rendergrid.schemas import JobCreate, TaskCounts
 from rendergrid.services.planner import ASSEMBLE_WEIGHT_SHARE, AUDIO_WEIGHT_SHARE, plan_segments
 
@@ -35,6 +35,9 @@ log = logging.getLogger(__name__)
 ACTIVE_JOB = ("queued", "running")
 OPEN_TASK = ("pending", "queued", "running")
 DEPENDENCY_KINDS = ("video_segment", "audio")
+
+
+PRIORITY_VALUE = {"low": 0, "normal": 1, "high": 2}
 
 
 class JobRejected(Exception):
@@ -62,7 +65,10 @@ def backoff_seconds(attempts: int) -> int:
 def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset, source: Path) -> Job:
     settings = get_settings()
     job = Job(type=payload.type, status="queued", strategy=payload.strategy,
-              params=payload.params.model_dump(), input_asset_id=asset.id)
+              params=payload.params.model_dump(), input_asset_id=asset.id,
+              mode=payload.mode, priority=PRIORITY_VALUE[payload.priority],
+              max_parallel=MODE_PARALLELISM[payload.mode],
+              deadline_at=(now() + timedelta(minutes=payload.deadline_minutes)) if payload.deadline_minutes else None)
     db.add(job)
     db.flush()
 
@@ -97,8 +103,11 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
         summary = (f"{len(segments)} segments of ~{payload.segment_seconds}s ({timing.frames} frames)"
                    f"{' + audio' if asset.audio_codec else ''} + assembly")
 
-    add_event(db, job.id, "created", f"Job created for {asset.original_filename}: {summary}",
-              params=job.params, strategy=job.strategy)
+    extra = f"; {job.mode} mode (≤{job.max_parallel} parallel)"
+    if job.deadline_at:
+        extra += f", deadline in {payload.deadline_minutes} min"
+    add_event(db, job.id, "created", f"Job created for {asset.original_filename}: {summary}{extra}",
+              params=job.params, strategy=job.strategy, mode=job.mode, priority=payload.priority)
     db.commit()
     # Dispatch only after commit so a worker never sees an uncommitted task.
     dispatch_ready(db, r, job.id)
@@ -106,19 +115,21 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
     return job
 
 
-def dispatch_ready(db: Session, r: redis.Redis, job_id: uuid.UUID | None = None) -> list[str]:
-    """Push due, queued tasks of active jobs that are not already in the Redis queue."""
-    stmt = (select(Task.id).join(Job, Job.id == Task.job_id)
-            .where(Task.status == "queued", Task.available_at <= now(), Job.status.in_(ACTIVE_JOB))
-            .order_by(Job.created_at, Task.kind.desc(), Task.seq))
+def claimable_count(db: Session, job_id: uuid.UUID | None = None) -> int:
+    """Tasks that could start right now (due, queued, job active) — ignoring per-job caps."""
+    stmt = (select(func.count()).select_from(Task).join(Job, Job.id == Task.job_id)
+            .where(Task.status == "queued", Task.available_at <= now(), Job.status.in_(ACTIVE_JOB),
+                   Job.cancel_requested.is_(False)))
     if job_id is not None:
         stmt = stmt.where(Task.job_id == job_id)
-    pushed = []
-    for tid in db.scalars(stmt):
-        if not queue.is_queued(r, str(tid)):
-            queue.enqueue(r, str(tid))
-            pushed.append(str(tid))
-    return pushed
+    return int(db.scalar(stmt) or 0)
+
+
+def dispatch_ready(db: Session, r: redis.Redis, job_id: uuid.UUID | None = None) -> int:
+    """Wake idle workers if there is claimable work. Returns the number of claimable tasks."""
+    n = claimable_count(db, job_id)
+    queue.ring(r, n)
+    return n
 
 
 # ---- user actions ---------------------------------------------------------------
@@ -186,23 +197,55 @@ def retry_job(db: Session, r: redis.Redis, job: Job) -> Job:
 
 # ---- worker-side transitions -------------------------------------------------------
 
-def claim(db: Session, task_id: uuid.UUID, worker_id: str) -> Task | None:
+# The scheduler's ordering: higher priority first, then earliest deadline (EDF),
+# then oldest job; within a job, assembly first (it finishes the job), then segments
+# in order, then audio.
+_CANDIDATE_SQL = text("""
+    SELECT t.id, t.job_id, j.max_parallel
+    FROM tasks t JOIN jobs j ON j.id = t.job_id
+    WHERE t.status = 'queued' AND t.available_at <= now()
+      AND j.status IN ('queued', 'running') AND NOT j.cancel_requested
+      AND (CAST(:task_id AS uuid) IS NULL OR t.id = CAST(:task_id AS uuid))
+      AND (SELECT count(*) FROM tasks r WHERE r.job_id = t.job_id AND r.status = 'running') < j.max_parallel
+    ORDER BY j.priority DESC, j.deadline_at ASC NULLS LAST, j.created_at ASC,
+             CASE t.kind WHEN 'assemble' THEN 0 WHEN 'audio' THEN 2 ELSE 1 END, t.seq
+    LIMIT 1
+    FOR UPDATE OF t, j SKIP LOCKED
+""")
+
+
+def _claim(db: Session, worker_id: str, task_id: uuid.UUID | None) -> Task | None:
+    """Pick and claim one task in a single transaction.
+
+    The job row is locked together with the task, so two workers cannot both take
+    the last free slot of the same job; the running count is re-read after the
+    lock is held (READ COMMITTED gives each statement a fresh snapshot)."""
     lease = get_settings().job_lease_seconds
-    row = db.execute(
-        update(Task)
-        .where(Task.id == task_id, Task.status == "queued", Task.available_at <= now(),
-               Job.id == Task.job_id, Job.status.in_(ACTIVE_JOB), Job.cancel_requested.is_(False))
-        .values(status="running", worker_id=worker_id, attempts=Task.attempts + 1, started_at=now(),
-                lease_expires_at=now() + timedelta(seconds=lease), progress=0.0, error=None)
-        .returning(Task.job_id)
-    ).first()
+    row = db.execute(_CANDIDATE_SQL, {"task_id": task_id}).first()
     if row is None:
         db.rollback()
         return None
+    running = db.scalar(select(func.count()).where(Task.job_id == row.job_id, Task.status == "running"))
+    if running >= row.max_parallel:
+        db.rollback()
+        return None
+    db.execute(update(Task).where(Task.id == row.id).values(
+        status="running", worker_id=worker_id, attempts=Task.attempts + 1, started_at=now(),
+        lease_expires_at=now() + timedelta(seconds=lease), progress=0.0, error=None))
     db.execute(update(Job).where(Job.id == row.job_id, Job.status == "queued")
                .values(status="running", started_at=now()))
     db.commit()
-    return db.get(Task, task_id)
+    return db.get(Task, row.id)
+
+
+def claim(db: Session, task_id: uuid.UUID, worker_id: str) -> Task | None:
+    """Claim a specific task (still subject to job state and its parallelism cap)."""
+    return _claim(db, worker_id, task_id)
+
+
+def claim_next(db: Session, worker_id: str) -> Task | None:
+    """Claim the highest-ranked runnable task, or None if nothing is runnable."""
+    return _claim(db, worker_id, None)
 
 
 def _owned(task_id: uuid.UUID, worker_id: str):
@@ -309,47 +352,70 @@ def _promote_assemble(db: Session, r: redis.Redis, job_id: uuid.UUID) -> bool:
     db.commit()
     if row is None:
         return False
-    if db.scalar(select(Job.status).where(Job.id == job_id)) in ACTIVE_JOB:
-        queue.enqueue(r, str(row.id))
+    queue.ring(r)
     return True
 
 
 # ---- recovery / dispatch loop ---------------------------------------------------------
 
+def _recover(db: Session, task: Task, cond, why: str, requeued: list, dead: list) -> None:
+    """Requeue a task whose worker is gone (with backoff), or dead-letter it on its last attempt."""
+    stale = task.worker_id
+    if task.attempts < task.max_attempts:
+        delay = backoff_seconds(task.attempts)
+        res = db.execute(update(Task).where(cond).values(
+            status="queued", worker_id=None, lease_expires_at=None, progress=0.0,
+            available_at=now() + timedelta(seconds=delay), error=f"Worker {stale} {why}"))
+        if res.rowcount:
+            add_event(db, task.job_id, "task_requeued",
+                      f"{_label(task)}: worker {stale} {why}; requeued "
+                      f"(attempt {task.attempts}/{task.max_attempts}, retry in {delay}s)",
+                      task_id=str(task.id), worker_id=stale)
+            requeued.append(str(task.id))
+    else:
+        msg = f"Worker {stale} {why} on final attempt {task.attempts}/{task.max_attempts}"
+        res = db.execute(update(Task).where(cond).values(
+            status="dead", finished_at=now(), lease_expires_at=None, error=msg))
+        if res.rowcount:
+            _fail_job(db, task, msg, "retries exhausted")
+            dead.append(str(task.id))
+    db.commit()
+
+
+def release_dead_worker(db: Session, r: redis.Redis, container_prefix: str, reason: str) -> dict:
+    """Recover the running tasks of a worker whose container Docker reports as gone.
+
+    Called by the controller as soon as it observes the container exit, instead of
+    waiting for the 30 s lease to expire. Safe because a dead process cannot write
+    again — and every worker write is fenced on ownership anyway. Worker IDs are
+    "<container short id>-<suffix>", so the container prefix identifies them."""
+    if len(container_prefix) < 12 or not container_prefix.isalnum():
+        raise ValueError("container prefix must be a 12+ character container id")
+    requeued, dead = [], []
+    tasks = db.scalars(select(Task).where(Task.status == "running",
+                                          Task.worker_id.like(f"{container_prefix[:12]}-%")))
+    for task in list(tasks):
+        cond = and_(Task.id == task.id, Task.status == "running", Task.worker_id == task.worker_id)
+        _recover(db, task, cond, reason, requeued, dead)
+    if requeued:
+        dispatch_ready(db, r)
+    return {"requeued": requeued, "dead": dead}
+
+
 def reap(db: Session, r: redis.Redis) -> dict:
     """Run by one worker at a time (Redis lock): recover tasks whose worker stopped
-    renewing its lease, queue ready assemblies, and (re)dispatch due tasks."""
+    renewing its lease, queue ready assemblies, and wake workers for due tasks."""
     requeued, dead = [], []
     for task in list(db.scalars(select(Task).where(Task.status == "running", Task.lease_expires_at < now()))):
-        stale = task.worker_id
         cond = and_(Task.id == task.id, Task.status == "running", Task.lease_expires_at < now())
-        if task.attempts < task.max_attempts:
-            delay = backoff_seconds(task.attempts)
-            res = db.execute(update(Task).where(cond).values(
-                status="queued", worker_id=None, lease_expires_at=None, progress=0.0,
-                available_at=now() + timedelta(seconds=delay),
-                error=f"Worker {stale} stopped renewing its lease"))
-            if res.rowcount:
-                add_event(db, task.job_id, "task_requeued",
-                          f"{_label(task)}: worker {stale} stopped renewing its lease; requeued "
-                          f"(attempt {task.attempts}/{task.max_attempts}, retry in {delay}s)",
-                          task_id=str(task.id), worker_id=stale)
-                requeued.append(str(task.id))
-        else:
-            msg = f"Lease expired on final attempt {task.attempts}/{task.max_attempts} (worker {stale})"
-            res = db.execute(update(Task).where(cond).values(
-                status="dead", finished_at=now(), lease_expires_at=None, error=msg))
-            if res.rowcount:
-                _fail_job(db, task, msg, "retries exhausted")
-                dead.append(str(task.id))
-        db.commit()
+        _recover(db, task, cond, "stopped renewing its lease", requeued, dead)
 
     promoted = []
     for (job_id,) in db.execute(select(Task.job_id).where(Task.kind == "assemble", Task.status == "pending")).all():
         if _promote_assemble(db, r, job_id):
             promoted.append(str(job_id))
-    dispatched = dispatch_ready(db, r)
-    return {"requeued": requeued, "dead": dead, "assembly_queued": promoted, "dispatched": dispatched}
+    claimable = dispatch_ready(db, r)
+    return {"requeued": requeued, "dead": dead, "assembly_queued": promoted, "claimable": claimable}
 
 
 # ---- read models -------------------------------------------------------------------
@@ -385,6 +451,7 @@ def with_stats(job, stats: dict) -> dict:
     s = stats.get(job.id)
     data = {c: getattr(job, c) for c in (
         "id", "type", "status", "strategy", "segment_seconds", "total_frames", "params", "cancel_requested",
+        "mode", "priority", "deadline_at", "max_parallel",
         "error", "input_asset_id", "output_asset_id", "created_at", "started_at", "finished_at",
         "input_asset", "output_asset")}
     if s:

@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -23,6 +24,9 @@ from rendergrid.db import Base
 JOB_STATUSES = ("queued", "running", "paused", "completed", "failed", "cancelled")
 JOB_TERMINAL = ("completed", "failed", "cancelled")
 JOB_STRATEGIES = ("single", "segmented")
+JOB_MODES = ("economy", "balanced", "turbo")
+MODE_PARALLELISM = {"economy": 1, "balanced": 2, "turbo": 3}  # max concurrent tasks per job
+HARD_MAX_WORKERS = 3  # never exceeded, whatever the policy says
 
 # pending: waiting on dependencies · queued: claimable (once available_at passes)
 # dead: exhausted retries or failed deterministically (dead-letter)
@@ -65,6 +69,9 @@ class Job(Base):
     __table_args__ = (
         CheckConstraint(f"status IN {JOB_STATUSES}", name="ck_job_status"),
         CheckConstraint(f"strategy IN {JOB_STRATEGIES}", name="ck_job_strategy"),
+        CheckConstraint(f"mode IN {JOB_MODES}", name="ck_job_mode"),
+        CheckConstraint("priority BETWEEN 0 AND 2", name="ck_job_priority"),
+        CheckConstraint("max_parallel BETWEEN 1 AND 3", name="ck_job_max_parallel"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -74,6 +81,12 @@ class Job(Base):
     params: Mapped[dict] = mapped_column(JSONB, default=dict)
     segment_seconds: Mapped[int | None] = mapped_column(Integer)
     total_frames: Mapped[int | None] = mapped_column(Integer)
+    # Phase 3 scheduling: mode → max concurrent tasks; priority 0 low / 1 normal / 2 high;
+    # deadline jobs are ordered earliest-deadline-first and may be escalated to turbo.
+    mode: Mapped[str] = mapped_column(String(16), default="balanced", server_default="balanced")
+    priority: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    max_parallel: Mapped[int] = mapped_column(Integer, default=2, server_default="2")
 
     input_asset_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("media_assets.id", ondelete="CASCADE"), index=True
@@ -109,6 +122,7 @@ class Task(Base):
 
     __tablename__ = "tasks"
     __table_args__ = (
+        Index("ix_tasks_status_available", "status", "available_at"),
         CheckConstraint(f"status IN {TASK_STATUSES}", name="ck_task_status"),
         CheckConstraint(f"kind IN {TASK_KINDS}", name="ck_task_kind"),
         UniqueConstraint("job_id", "kind", "seq", name="uq_task_job_kind_seq"),
@@ -152,3 +166,50 @@ class JobEvent(Base):
     data: Mapped[dict] = mapped_column(JSONB, default=dict)
 
     job: Mapped[Job] = relationship(back_populates="events")
+
+
+class ClusterPolicy(Base):
+    """Single-row operator policy read by the controller every tick."""
+
+    __tablename__ = "cluster_policy"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_policy_singleton"),
+        CheckConstraint(f"min_workers BETWEEN 0 AND {HARD_MAX_WORKERS}", name="ck_policy_min"),
+        CheckConstraint(f"max_workers BETWEEN 1 AND {HARD_MAX_WORKERS}", name="ck_policy_max"),
+        CheckConstraint("min_workers <= max_workers", name="ck_policy_min_le_max"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    autoscale: Mapped[bool] = mapped_column(Boolean, default=True)
+    min_workers: Mapped[int] = mapped_column(Integer, default=1)
+    max_workers: Mapped[int] = mapped_column(Integer, default=HARD_MAX_WORKERS)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+
+
+class ClusterEvent(Base):
+    """Container lifecycle, scaling decisions, health actions and blocked scale-ups."""
+
+    __tablename__ = "cluster_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    container: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class MetricSample(Base):
+    """Time series written by the controller (bounded retention)."""
+
+    __tablename__ = "metric_samples"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    scope: Mapped[str] = mapped_column(String(16), index=True)  # vm | container | cluster
+    name: Mapped[str] = mapped_column(String(128))
+    cpu_pct: Mapped[float | None] = mapped_column(Float)
+    mem_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    mem_limit: Mapped[int | None] = mapped_column(BigInteger)
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
