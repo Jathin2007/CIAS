@@ -64,9 +64,11 @@ def backoff_seconds(attempts: int) -> int:
 # ---- creation -----------------------------------------------------------------
 
 def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset, source: Path,
-               owner_id: uuid.UUID | None = None) -> Job:
+               owner_id: uuid.UUID | None = None, held: bool = False) -> Job:
+    """``held``: create the job paused, fully planned but unclaimable, so something else (the
+    Benchmark Lab) can release it later with ``resume`` without needing access to the media."""
     settings = get_settings()
-    job = Job(type=payload.type, status="queued", strategy=payload.strategy, owner_id=owner_id,
+    job = Job(type=payload.type, status="paused" if held else "queued", strategy=payload.strategy, owner_id=owner_id,
               params=payload.params, input_asset_id=asset.id,
               mode=payload.mode, priority=PRIORITY_VALUE[payload.priority],
               max_parallel=MODE_PARALLELISM[payload.mode],
@@ -113,6 +115,8 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
     extra = f"; {job.mode} mode (≤{job.max_parallel} parallel)"
     if job.deadline_at:
         extra += f", deadline in {payload.deadline_minutes} min"
+    if held:
+        extra += "; held until the Benchmark Lab releases it"
     add_event(db, job.id, "created", f"Job created for {asset.original_filename}: {summary}{extra}",
               params=job.params, strategy=job.strategy, mode=job.mode, priority=payload.priority)
     db.commit()

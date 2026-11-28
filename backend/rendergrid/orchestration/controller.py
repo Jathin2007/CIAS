@@ -23,12 +23,13 @@ from sqlalchemy import delete, select
 from rendergrid import queue
 from rendergrid.config import get_settings
 from rendergrid.db import SessionLocal
-from rendergrid.models import ClusterEvent, ClusterPolicy, MetricSample
+from rendergrid.models import ChaosExperiment, ClusterEvent, ClusterPolicy, MetricSample
 from rendergrid.orchestration import metrics as m
 from rendergrid.orchestration.docker_api import DockerAPI, DockerError, NotManaged
 from rendergrid.orchestration.policy import Memory, Policy, Resources, Timing, WorkerView, decide
 from rendergrid.services import jobs as job_svc
-from rendergrid.services import scheduling, workflows
+from rendergrid.services import benchmarks, scheduling, workflows
+from rendergrid.services import chaos as chaos_svc
 
 log = logging.getLogger("rendergrid.controller")
 DRAINING_KEY = "rg:controller:draining"   # hash container_id -> ISO time of drain request
@@ -68,6 +69,7 @@ class Controller:
         self.missing_since: dict[str, datetime] = {}   # container id → first tick without a heartbeat
         self.image_id: str | None = None               # the build the controller (and new workers) run
         self.last_tick: float | None = None
+        self._host_facts: dict | None = None
 
     # ---- events -------------------------------------------------------------------
     def event(self, kind: str, message: str, container: str | None = None, **data) -> None:
@@ -104,7 +106,8 @@ class Controller:
                 except DockerError:
                     pass
             hb = heartbeats.get(cid[:12])
-            if hb is not None or c["State"] != "running":
+            state = "running" if c["State"] == "paused" else c["State"]  # frozen = hung, not stopped
+            if hb is not None or state != "running":
                 self.missing_since.pop(cid, None)
             else:
                 self.missing_since.setdefault(cid, utcnow())
@@ -112,7 +115,7 @@ class Controller:
             # Switching RG_QUEUE_MODE needs workers with different networks/credentials: replace them too.
             outdated |= labels.get("com.rendergrid.dispatch", "local") != self.s.queue_mode
             views.append(WorkerView(
-                container_id=cid, name=(c.get("Names") or ["/?"])[0].lstrip("/"), state=c["State"],
+                container_id=cid, name=(c.get("Names") or ["/?"])[0].lstrip("/"), state=state,
                 created_at=datetime.fromtimestamp(c["Created"], UTC), heartbeat=heartbeats.get(cid[:12]),
                 draining=cid in draining, drain_requested_at=parse_ts(draining.get(cid)),
                 exit_code=exit_code, oom_killed=oom, outdated=outdated,
@@ -170,6 +173,10 @@ class Controller:
                     if a.event == "worker_failed":
                         self.release(a.container_id, "died (container exited)")
                 elif a.kind == "kill":
+                    try:
+                        self.docker.unpause(a.container_id)  # a frozen (hung) container must thaw to die
+                    except DockerError:
+                        pass
                     self.docker.kill(a.container_id)
                     self.docker.remove(a.container_id)
                     self.event(a.event, f"{a.reason}; killed and removed", a.container_id[:12], **ctx)
@@ -246,6 +253,57 @@ class Controller:
                 self.last_prune = time.monotonic()
             db.commit()
 
+    # ---- laboratory (Phase 5) -------------------------------------------------------------
+    def laboratory(self, workers: list[WorkerView]) -> None:
+        """Drive the Benchmark Lab and Chaos Lab. Failures here never stop scaling or recovery."""
+        live = [w for w in workers if w.state == "running" and w.heartbeat and not w.draining]
+        try:
+            with SessionLocal() as db:
+                benchmarks.advance(db, self.r, healthy=len(live),
+                                   busy=sum(1 for w in live if w.heartbeat.get("state") == "busy"),
+                                   environment=self.host_facts())
+        except Exception as exc:  # noqa: BLE001
+            log.exception("benchmark step failed")
+            self.event("controller_error", f"benchmark step failed: {exc.__class__.__name__}: {exc}"[:500])
+        try:
+            self.chaos(workers)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("chaos step failed")
+            self.event("controller_error", f"chaos step failed: {exc.__class__.__name__}: {exc}"[:500])
+
+    def host_facts(self) -> dict:
+        if self._host_facts is None:
+            try:
+                info = self.docker.info()
+                self._host_facts = {"docker_vm_cpus": info.get("NCPU"), "docker_vm_memory_bytes": info.get("MemTotal"),
+                                    "docker_version": info.get("ServerVersion"), "arch": info.get("Architecture")}
+            except DockerError:
+                self._host_facts = {}
+        return self._host_facts
+
+    def chaos(self, workers: list[WorkerView]) -> None:
+        with SessionLocal() as db:
+            chaos_svc.expire_requests(db)
+            views = [{"container_id": w.container_id, "state": w.state, "draining": w.draining,
+                      "heartbeat": w.heartbeat} for w in workers]
+            for exp in db.scalars(select(ChaosExperiment).where(ChaosExperiment.status == "requested")).all():
+                target = chaos_svc.pick_target(exp, views)
+                if target is None:
+                    continue
+                cid = target["container_id"]
+                try:
+                    if exp.kind == "worker_kill":
+                        self.docker.kill(cid)
+                    else:
+                        self.docker.pause(cid)
+                except (NotManaged, DockerError) as exc:
+                    exp.status, exp.error, exp.finished_at = "failed", f"injection refused: {exc}", utcnow()
+                    db.commit()
+                    continue
+                chaos_svc.record_injection(db, exp, target)
+            for exp in db.scalars(select(ChaosExperiment).where(ChaosExperiment.status == "injected")).all():
+                chaos_svc.observe(db, exp)
+
     # ---- loop -------------------------------------------------------------------------
     def tick(self) -> None:
         mono = time.monotonic()
@@ -270,6 +328,7 @@ class Controller:
         self.execute(decision.actions, decision, need)
         stats = self.container_stats(containers)
         self.publish(policy, decision, need, runnable, running, res, workers, stats)
+        self.laboratory(workers)
 
     def run(self) -> None:
         log.info("controller starting; docker via %s", self.s.docker_url)

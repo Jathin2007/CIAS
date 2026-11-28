@@ -165,6 +165,17 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
 - Tests: the `client` fixture is a signed-in admin, `anon` is signed out, `new_client(name, role)` makes
   others. Hashing is cheap in tests only (`conftest.py`); production parameters are asserted.
 
+## Laboratory (Phase 5)
+
+- Benchmarks and chaos are rows the controller acts on (`services/benchmarks.py`, `services/chaos.py`,
+  `Controller.laboratory`). The API never calls Docker for them, and the controller never reads media.
+- Benchmark trial jobs are created *held* (`create_job(..., held=True)`, status paused) by the API and
+  released with `resume` by the controller; measure from the release. Always restore `saved_policy`.
+- Chaos targets only running, non-draining, busy *managed* workers via `DockerAPI.kill/pause` (label
+  checked). One experiment at a time, admin + `confirm: true`. Never add other failure kinds that touch
+  compose services, volumes, networks or non-RenderGrid containers.
+- Keep lab inputs ≤ 120 s; a benchmark is at most 12 trials.
+
 ## Style
 
 Python: typed, small modules, no global mutable state beyond the Redis client. Frontend: palette

@@ -89,5 +89,15 @@ def test_rejects_malformed_container_ids(api):
 def test_module_exposes_no_generic_request_method():
     public = {n for n in dir(DockerAPI) if not n.startswith("_")}
     assert public == {"ping", "info", "list_rendergrid", "list_workers", "inspect", "inspect_self", "stats",
-                      "create_worker", "stop", "kill", "remove"}
+                      "create_worker", "stop", "kill", "remove", "pause", "unpause"}  # pause: Chaos Lab
     assert not hasattr(docker_api, "subprocess")
+
+
+def test_chaos_pause_only_touches_managed_workers(api):
+    d, calls = api
+    d.pause("a" * 64)
+    d.unpause("a" * 64)
+    assert ("POST", f"/containers/{'a' * 64}/pause") in calls and ("POST", f"/containers/{'a' * 64}/unpause") in calls
+    with pytest.raises(NotManaged):
+        d.pause("b" * 64)  # another project's container: refused before any POST
+    assert ("POST", f"/containers/{'b' * 64}/pause") not in calls

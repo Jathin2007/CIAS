@@ -117,8 +117,21 @@ Security and governance (done, v0.7.0 — see docs/phase-5-security-report.md):
 - [x] 135 tests (14 new); live check in the browser and smoke test with a script token
 - [x] Storage Manager (delivered in Phase 5A)
 
+Laboratory (done, v0.8.0 — see docs/phase-5-lab-report.md):
+- [x] Benchmark Lab: strategy × pinned worker-count matrix, repeats interleaved, one trial at a time on an
+      idle cluster; trial jobs planned up front and *held*, released by the controller; policy saved/restored
+- [x] Measured only: wall time and queue wait from release, frames from the verified output (single-pass
+      outputs are now frame-counted too), distinct workers, Docker VM CPU/memory; median, range, speed-up
+- [x] CSV export (formula-injection safe) and self-contained HTML report (strict CSP, escaped)
+- [x] Chaos Lab: worker crash (SIGKILL) and worker hang (pause); admin + explicit confirmation; one at a time;
+      the controller picks a busy *managed* worker; pause/unpause added as label-checked fixed operations
+- [x] Recovery timeline rebuilt from Postgres (detection, release, replacement, restart, finish, frames)
+- [x] Live: 8-trial benchmark, crash recovered (detected 4.5 s, job +37.5 s), hang recovered (reaper 37 s,
+      controller kill 39.4 s), 1200/1200 frames each
+- [x] 144 tests (9 new)
+
 Still planned in Phase 5 (each needs the owner's go-ahead):
-- [ ] Workflow Builder (React Flow) · Chaos Lab · Benchmark Lab (CSV/HTML export)
+- [ ] Workflow Builder (React Flow)
 - [ ] Cost estimator (user-configured prices; clearly hypothetical) · Reports · Settings
 
 ## Phase 6 — Optional AI media

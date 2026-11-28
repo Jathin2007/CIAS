@@ -70,6 +70,7 @@ class Worker:
         self.sqs_stats = {"received": 0, "processed": 0, "duplicates": 0, "not_ready": 0, "poison": 0}
         self.current_kind = ""
         self.current_job = ""
+        self.task_started = 0.0                  # monotonic time the current task began
         self.completed = 0
         self.failed = 0
         self.started_at = datetime.now(UTC).isoformat()
@@ -88,6 +89,7 @@ class Worker:
             "current_task": self.current_task or "",
             "current_kind": self.current_kind,
             "current_job": self.current_job,
+            "task_seconds": round(time.monotonic() - self.task_started, 1) if self.current_task else 0,
             "tasks_completed": self.completed,
             "tasks_failed": self.failed,
             "ffmpeg_threads": self.settings.ffmpeg_threads,
@@ -224,6 +226,7 @@ class Worker:
                 return svc.fail_task(db, db.get(Task, task_id), self.id, f"Worker could not start task: {exc}",
                                      retryable=True)
         self.current_task, self.current_kind, self.current_job = str(task_id), task.kind, str(ctx.job_id)
+        self.task_started = time.monotonic()
         self.publish_state()
 
         status: str | None = None
@@ -291,10 +294,13 @@ class Worker:
             return False
         partial.replace(final)
         asset = output_asset(final, f"{ctx.job_dir_rel}/output.mp4", info)
+        asset.video_frames = count_video_frames(final)  # measured, so single and segmented outputs compare
         with SessionLocal() as db:
             return svc.complete_task(db, self.r, ctx.task, self.id, output_path=asset.stored_path,
-                                     output_bytes=asset.size_bytes, output_asset=asset,
-                                     message=f"Completed in {elapsed:.1f}s on {self.id}; output verified")
+                                     output_bytes=asset.size_bytes, output_frames=asset.video_frames,
+                                     output_asset=asset,
+                                     message=f"Completed in {elapsed:.1f}s on {self.id}; output verified "
+                                             f"({asset.video_frames} frames)")
 
     def _finish_single(self, ctx: "TaskContext", partial: Path, name: str, content_type: str, info,
                        elapsed: float, what: str) -> bool:

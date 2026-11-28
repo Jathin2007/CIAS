@@ -164,6 +164,15 @@ class DockerAPI:
         self._require_managed(cid)
         self._post(f"/containers/{cid}/kill", expect=(204, 409))
 
+    def pause(self, cid: str) -> None:
+        """Chaos Lab only: freeze a managed worker (simulates a hung process)."""
+        self._require_managed(cid)
+        self._post(f"/containers/{cid}/pause", expect=(204,))
+
+    def unpause(self, cid: str) -> None:
+        self._require_managed(cid)
+        self._post(f"/containers/{cid}/unpause", expect=(204, 409))
+
     def remove(self, cid: str) -> None:
         self._require_managed(cid)
         r = self.http.delete(f"/containers/{cid}", params={"force": "true"})

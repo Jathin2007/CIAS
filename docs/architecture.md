@@ -364,6 +364,37 @@ policy, delete files or approve AI proposals, and nothing recorded who did.
 - The audit log is append-only by API (there is no delete route), but anyone with database access
   can still edit it. Tamper evidence (hash chaining or external shipping) is not implemented.
 
+### ADR-14: Laboratory experiments are requests the controller carries out (Phase 5)
+
+**Problem.** Benchmarks need a fixed worker count and an idle cluster, and chaos experiments need
+to break a container. Both touch Docker or the cluster policy, but only the controller may talk
+to Docker, and the controller has no access to the media volume.
+
+**Decision.**
+- **The API only writes rows.** It writes `benchmark_runs`/`benchmark_trials` and
+  `chaos_experiments`, both admin-only, and chaos also needs an explicit `confirm`.
+- **The controller drives both on every tick,** after scaling and publishing, inside try/except,
+  so a lab error never stops recovery.
+- **Benchmarks.** The API plans every trial's job up front and creates it *held* (paused). Planning
+  a segmented job reads the source file, so the controller couldn't do it. The controller:
+  - pins the policy to the trial's worker count
+  - waits for exactly that many idle healthy workers and no other active jobs
+  - *resumes* the trial's job
+  - records only measured values, then restores the saved policy at the end, including after a
+    failure or cancellation
+- **Chaos.** The controller targets only a running, non-draining, *busy* managed worker. It injects
+  through the label-checked Docker client: kill for a crash, pause for a hang. It then rebuilds
+  the recovery timeline from Postgres (cluster events, the task's attempts and the job's verified
+  output).
+- **Paused workers.** A paused container counts as "running but unresponsive", so the normal
+  heartbeat rule kills and replaces it. The kill path unpauses first.
+
+**Consequences.**
+- One benchmark trial and one chaos experiment run at a time.
+- Benchmark wall time includes the dispatch latency of the active queue mode (the 2 s SQS dispatch
+  tick in SQS mode), recorded in the run's environment.
+- Chaos inputs must keep tasks busy for longer than the controller's 5 s tick.
+
 ## 4. Data model
 
 - `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
@@ -398,5 +429,5 @@ not a claim about multi-machine scaling.
 
 | Phase | Architectural change |
 |---|---|
-| 5 | Visual DAG builder (React Flow), Chaos Lab (stops only labelled test workers, with user confirmation), Benchmark Lab (stored, timestamped runs with CSV and HTML export), cost model with user-entered prices (always labelled hypothetical). Authentication, RBAC and the audit log are done (ADR-13). |
+| 5 | Visual DAG builder (React Flow), cost model with user-entered prices (always labelled hypothetical). Done: authentication, RBAC and audit (ADR-13); Benchmark and Chaos Labs (ADR-14). |
 | 6 | Optional local Whisper transcription and transcript-grounded Q&A, one heavy AI task at a time. |

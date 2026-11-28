@@ -8,7 +8,9 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 5 (security) in progress.** Local accounts with viewer, operator and admin
+> **Status: Phase 5 in progress.** Benchmark Lab (measured strategy × worker-count runs with CSV/HTML
+> export) and Chaos Lab (deliberate worker crash/hang with a measured recovery timeline).
+> Phase 5 security: Local accounts with viewer, operator and admin
 > roles, per-user ownership, rate limits and an audit log of every change and sign-in; create the
 > first admin with `./scripts/create-admin.sh`.
 > Phase 5B (hybrid cloud): optional hybrid mode keeps every upload and output in a

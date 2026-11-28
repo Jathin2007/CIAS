@@ -385,3 +385,88 @@ class AuditEvent(Base):
     status_code: Mapped[int | None] = mapped_column(Integer)
     ip: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+# ---- Phase 5: laboratory --------------------------------------------------------------------
+
+BENCH_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
+TRIAL_STATUSES = ("waiting", "warming", "running", "completed", "failed", "cancelled")
+CHAOS_KINDS = ("worker_kill", "worker_pause")
+CHAOS_STATUSES = ("requested", "injected", "completed", "failed", "cancelled")
+
+
+class BenchmarkRun(Base):
+    """A measured experiment: the same input through a matrix of strategy × pinned worker count.
+    Driven by the controller one trial at a time on an otherwise idle cluster."""
+
+    __tablename__ = "benchmark_runs"
+    __table_args__ = (CheckConstraint(f"status IN {BENCH_STATUSES}", name="ck_bench_status"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120))
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    input_asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("media_assets.id", ondelete="SET NULL"))
+    input_name: Mapped[str] = mapped_column(String(255), default="")   # kept if the file is deleted
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    config: Mapped[dict] = mapped_column(JSONB, default=dict)           # params, segment_seconds, matrix
+    environment: Mapped[dict] = mapped_column(JSONB, default=dict)      # facts captured when it started
+    saved_policy: Mapped[dict | None] = mapped_column(JSONB)            # restored when the run ends
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    trials: Mapped[list["BenchmarkTrial"]] = relationship(
+        back_populates="run", order_by="BenchmarkTrial.seq", cascade="all, delete-orphan", passive_deletes=True)
+
+
+class BenchmarkTrial(Base):
+    __tablename__ = "benchmark_trials"
+    __table_args__ = (CheckConstraint(f"status IN {TRIAL_STATUSES}", name="ck_trial_status"),
+                      UniqueConstraint("run_id", "seq", name="uq_trial_seq"))
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("benchmark_runs.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    strategy: Mapped[str] = mapped_column(String(16))
+    workers: Mapped[int] = mapped_column(Integer)
+    repeat: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(16), default="waiting")
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+    note: Mapped[str] = mapped_column(Text, default="")
+    warm_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Measured, never estimated:
+    wall_s: Mapped[float | None] = mapped_column(Float)          # job created → job finished
+    queue_wait_s: Mapped[float | None] = mapped_column(Float)    # job created → first task started
+    frames: Mapped[int | None] = mapped_column(Integer)
+    output_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    workers_used: Mapped[int | None] = mapped_column(Integer)    # distinct workers that ran its tasks
+    vm_cpu_avg: Mapped[float | None] = mapped_column(Float)      # Docker VM CPU % over the trial
+    vm_mem_peak: Mapped[int | None] = mapped_column(BigInteger)
+
+    run: Mapped[BenchmarkRun] = relationship(back_populates="trials")
+
+
+class ChaosExperiment(Base):
+    """A deliberate failure injected by the controller into one managed worker, and the measured
+    recovery. The API only records the request; the controller (the only Docker client) acts."""
+
+    __tablename__ = "chaos_experiments"
+    __table_args__ = (CheckConstraint(f"kind IN {CHAOS_KINDS}", name="ck_chaos_kind"),
+                      CheckConstraint(f"status IN {CHAOS_STATUSES}", name="ck_chaos_status"))
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(16))
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="requested", index=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+    target_container: Mapped[str | None] = mapped_column(String(64))
+    target_worker: Mapped[str | None] = mapped_column(String(64))
+    target_task: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    injected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict] = mapped_column(JSONB, default=dict)   # measured timeline and verdict
+    error: Mapped[str | None] = mapped_column(Text)

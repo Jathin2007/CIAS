@@ -781,3 +781,114 @@ export const authApi = {
     return request<{ events: AuditEventRow[]; today: Partial<Record<AuditOutcome, number>> }>(`/audit${params.size ? `?${params}` : ""}`);
   },
 };
+
+// ---- Phase 5: laboratory ------------------------------------------------------------------------
+
+export interface BenchCell {
+  strategy: Strategy;
+  workers: number;
+}
+
+export interface BenchSummaryRow extends BenchCell {
+  trials: number;
+  wall_s_median: number;
+  wall_s_min: number;
+  wall_s_max: number;
+  fps: number | null;
+  speedup: number;
+  baseline: boolean;
+  output_bytes: number | null;
+  workers_used: number | null;
+}
+
+export interface BenchTrial extends BenchCell {
+  seq: number;
+  repeat: number;
+  status: "waiting" | "warming" | "running" | "completed" | "failed" | "cancelled";
+  wall_s: number | null;
+  queue_wait_s: number | null;
+  frames: number | null;
+  fps: number | null;
+  output_bytes: number | null;
+  workers_used: number | null;
+  vm_cpu_avg: number | null;
+  vm_mem_peak: number | null;
+  job_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  note: string;
+}
+
+export interface BenchRun {
+  id: string;
+  name: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  input_asset_id: string | null;
+  input_name: string;
+  config: { params: CompressParams; segment_seconds: number; matrix: BenchCell[]; repeats: number };
+  environment: Record<string, string | number | null>;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  trials_total: number;
+  trials_done: number;
+  current: { seq: number; strategy: Strategy; workers: number; status: string; note: string; job_id: string | null } | null;
+  summary: BenchSummaryRow[];
+  trials?: BenchTrial[];
+}
+
+export interface BenchIn {
+  name: string;
+  input_asset_id: string;
+  params: CompressParams;
+  segment_seconds: number;
+  matrix: BenchCell[];
+  repeats: number;
+}
+
+export type ChaosKind = "worker_kill" | "worker_pause";
+
+export interface ChaosExperimentRow {
+  id: string;
+  kind: ChaosKind;
+  status: "requested" | "injected" | "completed" | "failed" | "cancelled";
+  job_id: string | null;
+  target_container: string | null;
+  target_worker: string | null;
+  target_task: string | null;
+  requested_at: string;
+  injected_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  result: {
+    timeline?: { at: string; what: string }[];
+    target_kind?: string | null;
+    target_attempt?: number | null;
+    detected_s?: number;
+    detected_by?: string;
+    tasks_released_s?: number;
+    replacement_started_s?: number;
+    task_restarted_s?: number;
+    task_restarted_on?: string;
+    task_attempts?: number;
+    job_status?: string;
+    job_finished_s?: number | null;
+    frames_expected?: number | null;
+    frames_output?: number | null;
+    frames_ok?: boolean;
+    dead_tasks?: number;
+    verdict?: string;
+  };
+}
+
+export const labApi = {
+  benchmarks: () => request<BenchRun[]>("/benchmarks"),
+  benchmark: (id: string) => request<BenchRun>(`/benchmarks/${id}`),
+  startBenchmark: (body: BenchIn) => request<BenchRun>("/benchmarks", json(body)),
+  cancelBenchmark: (id: string) => request<BenchRun>(`/benchmarks/${id}/cancel`, { method: "POST" }),
+  exportUrl: (id: string, kind: "csv" | "html") => `${V1}/benchmarks/${id}/export.${kind}`,
+  chaos: () => request<ChaosExperimentRow[]>("/chaos"),
+  startChaos: (body: { kind: ChaosKind; confirm: boolean; input_asset_id?: string }) => request<ChaosExperimentRow>("/chaos", json(body)),
+  cancelChaos: (id: string) => request<ChaosExperimentRow>(`/chaos/${id}/cancel`, { method: "POST" }),
+};
