@@ -146,5 +146,15 @@ Phase 5 is complete.
 ## Phase 6 — Optional AI media
 - [ ] Whisper transcription, subtitles, summaries, chapters, transcript Q&A, highlights, scene detection
 
-## Phase 7 — Evaluation preparation
-- [ ] Full integration run, measured experiments, offline rehearsal, CO mapping, limitations, demo guide
+## Phase 7 — Evaluation preparation (done, v1.0.0)
+- [x] Complete integration testing: `scripts/acceptance.sh` checks the 15 acceptance criteria live and writes
+      `docs/evidence/`; final runs 15/15 in local (offline) mode and 15/15 in hybrid mode
+- [x] Performance experiments: heavy encode 1.59× on 3 workers, fast encode no gain (docs/evaluation/experiments.md)
+- [x] Failure recovery experiments: crashes, hangs, Docker shutdown, poison messages, and an unplanned network outage
+- [x] Offline demonstration preparation: `scripts/mode.sh local`, workers verified to have no internet route
+- [x] Technical documentation: README evaluation index, architecture ADRs, phase reports
+- [x] Course outcome mapping by subject area (official CO wording still to be pasted in: docs/evaluation/co-mapping.md)
+- [x] Known limitations consolidated (docs/evaluation/limitations.md)
+- [x] Classroom demonstration guide (docs/evaluation/demo-guide.md)
+- [x] Fixed live: controller replacing current workers after a partial rebuild; start.sh failing in local mode on
+      macOS bash 3.2; credential broker refusing callers while its cached credentials were still valid

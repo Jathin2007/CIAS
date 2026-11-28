@@ -222,3 +222,31 @@ def test_worker_template_carries_no_aws_settings(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "nope")
     env = "\n".join(worker_template("x")["Env"])
     assert "RG_STORAGE_MODE=s3" in env and "secret" not in env and "nope" not in env
+
+
+def test_broker_serves_valid_cached_credentials_when_a_refresh_fails(monkeypatch):
+    """Found live during the Phase 7 acceptance run: a network outage made every refresh fail,
+    and the broker refused callers although its cached credentials were still valid."""
+    from datetime import UTC, datetime, timedelta
+
+    from rendergrid.cloud import broker
+
+    calls = []
+
+    def assume(role):
+        calls.append(role)
+        if len(calls) > 1:
+            raise RuntimeError("network down")
+        return {"Expiration": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(), "AccessKeyId": "AKIATEST"}
+
+    monkeypatch.setattr(broker, "_assume", assume)
+    monkeypatch.setattr(broker, "_cached", {})
+    first = broker.credentials("arn:aws:iam::000000000000:role/x")      # 5 min left: inside the refresh margin
+    again = broker.credentials("arn:aws:iam::000000000000:role/x")      # refresh fails → still served
+    assert again is first and len(calls) == 2
+    broker._cached["arn:aws:iam::000000000000:role/x"]["Expiration"] = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
+    try:
+        broker.credentials("arn:aws:iam::000000000000:role/x")          # about to expire → the error surfaces
+        raise AssertionError("expected the refresh error")
+    except RuntimeError:
+        pass

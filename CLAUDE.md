@@ -93,6 +93,8 @@ workers/ orchestration/ ai/ monitoring/ infrastructure/ benchmarks/  — reserve
 ./scripts/workers.sh 2                # pin the pool at 1–3 workers; `auto` restores autoscaling
 aws login --profile rendergrid        # (on the Mac) refresh the owner's session for hybrid mode
 ./scripts/compare-strategies.sh video.mp4 6 medium   # measured single vs segmented
+./scripts/acceptance.sh               # live check of the 15 acceptance criteria → docs/evidence/
+./scripts/mode.sh local|hybrid        # switch offline/hybrid (edits only the two mode lines), restarts
 docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
 ```
 

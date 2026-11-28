@@ -49,10 +49,22 @@ def _assume(role_arn: str) -> dict:
 
 
 def credentials(role_arn: str) -> dict:
+    """Cached role credentials, refreshed 10 minutes before they expire. If that early refresh
+    fails (found live: a network outage, then failed `aws login` token refreshes), keep serving
+    the still-valid credentials instead of failing every caller; only an expired set is an error."""
     with _lock:
         c = _cached.get(role_arn)
-        if c is None or datetime.fromisoformat(c["Expiration"]) - datetime.now(UTC) < REFRESH_MARGIN:
+        left = datetime.fromisoformat(c["Expiration"]) - datetime.now(UTC) if c else None
+        if c is not None and left >= REFRESH_MARGIN:
+            return c
+        try:
             c = _cached[role_arn] = _assume(role_arn)
+        except Exception:
+            if c is not None and left > timedelta(seconds=60):
+                log.warning("refresh failed; serving cached credentials for %s (%d s left)",
+                            role_arn.rsplit("/", 1)[-1], int(left.total_seconds()))
+                return c
+            raise
         return c
 
 

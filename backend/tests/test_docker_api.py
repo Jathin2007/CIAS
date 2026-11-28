@@ -101,3 +101,24 @@ def test_chaos_pause_only_touches_managed_workers(api):
     with pytest.raises(NotManaged):
         d.pause("b" * 64)  # another project's container: refused before any POST
     assert ("POST", f"/containers/{'b' * 64}/pause") not in calls
+
+
+def test_stale_controller_follows_the_rebuilt_worker_image(monkeypatch):
+    """Found live: after rebuilding only the API image, the controller (still on the old build)
+    treated every freshly created worker as outdated and replaced it in a loop."""
+    from rendergrid.orchestration import controller as ctl
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/json"):
+            return httpx.Response(200, json={"Image": "sha256:new", "Config": {"Labels": MANAGED}})
+        return httpx.Response(204)
+
+    c = ctl.Controller()
+    c.docker.http = httpx.Client(base_url="http://docker-proxy", transport=httpx.MockTransport(handler))
+    events = []
+    monkeypatch.setattr(c, "event", lambda kind, msg, *a, **k: events.append(kind))
+    c.image_id = c.own_image = "sha256:old"
+    c.track_image("a" * 64)
+    c.track_image("a" * 64)
+    assert c.image_id == "sha256:new"                 # new workers define the current build
+    assert events == ["controller_outdated"]          # said once, with what to do

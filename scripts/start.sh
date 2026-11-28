@@ -28,7 +28,8 @@ if [[ "$MODE" == "s3" || "$QMODE" == "sqs" ]]; then
 else
   echo "Local mode: no AWS connection will be made."
 fi
-docker compose "${PROFILE_ARGS[@]}" up --build -d --remove-orphans
+# ${arr[@]+...}: macOS bash 3.2 treats an empty array as unbound under set -u (local mode).
+docker compose ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} up --build -d --remove-orphans
 echo "Waiting for the API to become healthy…"
 for _ in $(seq 1 60); do
   if curl -fsS -m 2 "http://localhost:${RG_API_PORT:-8100}/api/v1/health" >/dev/null 2>&1; then

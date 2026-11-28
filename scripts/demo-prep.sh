@@ -16,5 +16,9 @@ gen() { # name size seconds
 echo "Sample videos:"
 gen demo-720p-20s.mp4 1280x720 20
 gen demo-1080p-30s.mp4 1920x1080 30
-./scripts/smoke-test.sh samples/demo-720p-20s.mp4
+if [[ -f .api-token ]]; then
+  ./scripts/smoke-test.sh samples/demo-720p-20s.mp4
+else
+  echo "Skipping the smoke test: no .api-token yet. Run ./scripts/create-admin.sh, then this script again."
+fi
 echo "Ready. Open http://localhost:${RG_WEB_PORT:-3000}/media and upload a file from ./samples"

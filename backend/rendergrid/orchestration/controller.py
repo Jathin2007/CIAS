@@ -67,7 +67,12 @@ class Controller:
         self.last_prune = 0.0
         self.started_at = utcnow()
         self.missing_since: dict[str, datetime] = {}   # container id → first tick without a heartbeat
-        self.image_id: str | None = None               # the build the controller (and new workers) run
+        # The build new workers get. Starts as the controller's own image and follows the image each
+        # newly created worker actually runs (the worker_image tag can be rebuilt while the controller
+        # keeps running an older build; comparing with our own image then replaced every new worker).
+        self.image_id: str | None = None
+        self.own_image: str | None = None
+        self.warned_stale = False
         self.last_tick: float | None = None
         self._host_facts: dict | None = None
 
@@ -161,6 +166,7 @@ class Controller:
             try:
                 if a.kind == "create":
                     cid, name = self.docker.create_worker()
+                    self.track_image(cid)
                     self.event("scale_up", f"Started {name}: {a.reason}", cid[:12], **ctx)
                 elif a.kind == "drain":
                     queue.request_drain(self.r, a.worker_id)
@@ -194,6 +200,20 @@ class Controller:
             except (DockerError, OSError) as exc:
                 self.event("controller_error", f"{a.kind} failed: {exc}",
                            a.container_id[:12] if a.container_id else None)
+
+    def track_image(self, cid: str) -> None:
+        """New workers run whatever the worker_image tag points at now: that is the current build."""
+        try:
+            image = self.docker.inspect(cid).get("Image")
+        except DockerError:
+            return
+        if not image or image == self.image_id:
+            return
+        self.image_id = image
+        if self.own_image and image != self.own_image and not self.warned_stale:
+            self.warned_stale = True
+            self.event("controller_outdated", "The worker image was rebuilt but this controller still runs the "
+                       "previous build; workers follow the new build. Run ./scripts/start.sh to update the controller.")
 
     def release(self, container_id: str, why: str) -> None:
         """Recover a dead worker's tasks now rather than after its lease expires."""
@@ -337,7 +357,7 @@ class Controller:
             self.stop.wait(2)
         try:  # our own container runs the current build; workers on any other image are outdated
             import socket
-            self.image_id = self.docker.inspect_self(socket.gethostname()).get("Image")
+            self.image_id = self.own_image = self.docker.inspect_self(socket.gethostname()).get("Image")
         except (DockerError, ValueError) as exc:
             log.warning("could not determine own image (%s); rolling updates disabled", exc)
         adopted = len([c for c in self.docker.list_workers() if c["State"] == "running"])

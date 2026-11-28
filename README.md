@@ -8,7 +8,9 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 5 complete.** Visual Workflow Builder, Reports (HTML export), a hypothetical Cost
+> **Status: v1.0.0, evaluation-ready.** The specification's 15 acceptance criteria pass live in offline and
+> hybrid mode (`./scripts/acceptance.sh`, evidence in `docs/evidence/`). Phase 6 (optional AI media) is not built.
+> Phase 5: Visual Workflow Builder, Reports (HTML export), a hypothetical Cost
 > Estimator using prices you enter, and Settings. Benchmark Lab (measured strategy × worker-count runs with CSV/HTML
 > export) and Chaos Lab (deliberate worker crash/hang with a measured recovery timeline).
 > Phase 5 security: Local accounts with viewer, operator and admin
@@ -49,6 +51,8 @@ SMOKE_STRATEGY=segmented ./scripts/smoke-test.sh   # same, using parallel segmen
 ./scripts/workers.sh 2      # pin the pool at N workers; `./scripts/workers.sh auto` to autoscale
 ./scripts/healthcheck.sh    # container, worker, queue and Ollama status
 ./scripts/demo-prep.sh      # preflight + start + sample videos + smoke test
+./scripts/acceptance.sh     # verify the 15 acceptance criteria live; writes docs/evidence/
+./scripts/mode.sh local     # offline mode (or `hybrid` for S3 + SQS); data is kept
 ./scripts/stop.sh           # stop; database, queue and media volumes are kept
 ```
 
@@ -70,6 +74,14 @@ The tests run against real Postgres, Redis and FFmpeg inside the API container, 
 - The full upload → compress → download flow, including Range requests.
 - Idempotent dispatch, cancellation, lease expiry and requeue, fencing, max-attempt failure, and cascading deletes.
 
+## Evaluation
+
+- [Acceptance evidence](docs/evidence/): live runs of the specification's 15 acceptance criteria
+- [Experiments](docs/evaluation/experiments.md): every measured result in one place
+- [Course outcome mapping](docs/evaluation/co-mapping.md)
+- [Known limitations](docs/evaluation/limitations.md)
+- [Classroom demonstration guide](docs/evaluation/demo-guide.md)
+
 ## Architecture
 
 See [docs/architecture.md](docs/architecture.md). In short:
@@ -89,5 +101,5 @@ All "distributed" behaviour is between containers on one machine, not across mul
 | `backend/` | API, worker, models, migrations, tests |
 | `frontend/` | Next.js application |
 | `scripts/` | preflight, start/stop, health, smoke test, demo prep |
-| `docs/` | architecture, checklist, phase reports |
+| `docs/` | architecture, checklist, phase reports, `evaluation/` (experiments, CO mapping, limitations, demo guide), `evidence/` (acceptance runs) |
 | `workers/`, `orchestration/`, `ai/`, `monitoring/`, `infrastructure/`, `benchmarks/`, `tests/` | reserved for later phases (each has a README) |

@@ -200,7 +200,7 @@ export function Sidebar() {
         <Account />
         <div className="mt-3 flex items-center gap-2 px-3 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          Phase 5 · v0.9.0
+          v1.0.0 · evaluation-ready
         </div>
       </aside>
     </>
