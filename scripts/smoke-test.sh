@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 API="http://localhost:${RG_API_PORT:-8100}/api/v1"
+source "$(dirname "$0")/lib-auth.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -23,19 +24,19 @@ echo "Smoke test against $API with $(basename "$VIDEO") ($(du -h "$VIDEO" | cut 
 
 curl -fsS "$API/health" | json "d['status']" | grep -q ok && pass "API healthy" || fail "API health"
 
-UP=$(curl -fsS -F "file=@$VIDEO;type=video/mp4" "$API/media")
+UP=$(rgcurl -fsS -F "file=@$VIDEO;type=video/mp4" "$API/media")
 ASSET=$(echo "$UP" | json "d['id']")
 [[ "$(echo "$UP" | json "d['sha256']")" == "$(shasum -a 256 "$VIDEO" | cut -d' ' -f1)" ]] \
   && pass "upload stored, checksum matches ($ASSET)" || fail "checksum mismatch"
 
 STRATEGY="${SMOKE_STRATEGY:-single}"
-JOB=$(curl -fsS -H 'Content-Type: application/json' \
+JOB=$(rgcurl -fsS -H 'Content-Type: application/json' \
   -d "{\"input_asset_id\":\"$ASSET\",\"strategy\":\"$STRATEGY\",\"segment_seconds\":2,\"params\":{\"crf\":30,\"preset\":\"veryfast\",\"max_height\":480}}" \
   "$API/jobs" | json "d['id']")
 pass "$STRATEGY job queued ($JOB)"
 
 for _ in $(seq 1 180); do
-  STATE=$(curl -fsS "$API/jobs/$JOB")
+  STATE=$(rgcurl -fsS "$API/jobs/$JOB")
   STATUS=$(echo "$STATE" | json "d['status']")
   [[ "$STATUS" == completed || "$STATUS" == failed || "$STATUS" == cancelled ]] && break
   sleep 1
@@ -44,7 +45,7 @@ done
 OUT=$(echo "$STATE" | json "d['output_asset']['id']")
 pass "job completed: $(echo "$STATE" | json "f\"{len(d['tasks'])} task(s) on {len(d['workers'])} worker(s)\"")"
 
-curl -fsS -o "$WORK/out.mp4" "$API/media/$OUT/content?download=true"
+rgcurl -fsS -o "$WORK/out.mp4" "$API/media/$OUT/content?download=true"
 H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$WORK/out.mp4")
 [[ "$H" == 480 ]] && pass "downloaded output is a valid 480p video" || fail "unexpected output height $H"
 SRC_F=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$VIDEO")
@@ -55,7 +56,7 @@ ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0
 IN_B=$(stat -f%z "$VIDEO"); OUT_B=$(stat -f%z "$WORK/out.mp4")
 python3 -c "print(f'  size {${IN_B}/1e6:.2f} MB -> {${OUT_B}/1e6:.2f} MB ({(1-${OUT_B}/${IN_B})*100:.1f}% smaller)')"
 
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-1023' "$API/media/$OUT/content")
+CODE=$(rgcurl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-1023' "$API/media/$OUT/content")
 [[ "$CODE" == 206 ]] && pass "range requests supported (browser playback)" || fail "range request returned $CODE"
 
 echo "All smoke checks passed. Job: http://localhost:${RG_WEB_PORT:-3000}/jobs/$JOB"

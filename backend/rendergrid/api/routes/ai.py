@@ -15,6 +15,7 @@ from rendergrid import queue
 from rendergrid.ai import client, copilot, diagnose as diag, models as ai_models, workflow_gen
 from rendergrid.ai.context import infrastructure, unverified_numbers
 from rendergrid.db import SessionLocal, get_db
+from rendergrid.security.deps import Caller, ensure_owner, limited, require
 from rendergrid.models import AIAction, AIInteraction, Job, MediaAsset
 from rendergrid.services.jobs import now
 
@@ -72,7 +73,7 @@ def models():
 
 
 @router.post("/models/unload")
-def unload(body: UnloadIn):
+def unload(body: UnloadIn, _: Caller = Depends(require("admin"))):
     names = {m["name"] for m in ai_models.catalogue()["models"]}
     if body.model not in names:
         raise HTTPException(404, "Model is not installed in Ollama")
@@ -90,7 +91,7 @@ def context(db: Session = Depends(get_db)):
 
 
 @router.post("/chat")
-def chat(body: ChatIn):
+def chat(body: ChatIn, caller: Caller = Depends(require("operator")), _l: Caller = Depends(limited("ai", "ai_rate_per_minute", 60))):
     """Streams NDJSON: {"type":"token"} … {"type":"actions"}? {"type":"done"} or {"type":"error"}."""
 
     def events():
@@ -141,26 +142,39 @@ def list_actions(limit: int = 20, db: Session = Depends(get_db)):
              "created_at": a.created_at, "decided_at": a.decided_at, "result": a.result} for a in rows]
 
 
-def _decide(action_id: uuid.UUID, approve: bool, db: Session):
+def _decide(action_id: uuid.UUID, approve: bool, caller: Caller, db: Session):
+    """Approving executes the change as the approving user, so they need the permission the
+    change itself would need: admin for worker policy; owner (or admin) for a job."""
+    act = db.get(AIAction, action_id)
+    if act is None:
+        raise HTTPException(404, "Proposal not found")
+    if act.type == "set_worker_policy" and not caller.has("admin"):
+        raise HTTPException(403, "Changing the worker policy needs the admin role")
+    if act.type != "set_worker_policy":
+        job = db.get(Job, uuid.UUID(act.payload["job_id"]))
+        ensure_owner(caller, job.owner_id if job else None, "job")
     try:
         a = copilot.decide(db, queue.get_redis(), action_id, approve)
     except copilot.ActionError as exc:
         raise HTTPException(409, str(exc)) from exc
+    a.decided_by = caller.user_id
+    db.commit()
     return {"id": str(a.id), "status": a.status, "result": a.result, "summary": a.summary}
 
 
 @router.post("/actions/{action_id}/approve")
-def approve(action_id: uuid.UUID, db: Session = Depends(get_db)):
-    return _decide(action_id, True, db)
+def approve(action_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
+    return _decide(action_id, True, caller, db)
 
 
 @router.post("/actions/{action_id}/reject")
-def reject(action_id: uuid.UUID, db: Session = Depends(get_db)):
-    return _decide(action_id, False, db)
+def reject(action_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
+    return _decide(action_id, False, caller, db)
 
 
 @router.post("/diagnose/jobs/{job_id}")
-def diagnose_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+def diagnose_job(job_id: uuid.UUID, caller: Caller = Depends(require("operator")), _l: Caller = Depends(limited("ai", "ai_rate_per_minute", 60)),
+                 db: Session = Depends(get_db)):
     job = db.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "Job not found")
@@ -173,7 +187,8 @@ def diagnose_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/workflows/draft")
-def draft_workflow(body: DraftIn, db: Session = Depends(get_db)):
+def draft_workflow(body: DraftIn, caller: Caller = Depends(require("operator")), _l: Caller = Depends(limited("ai", "ai_rate_per_minute", 60)),
+                   db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, body.input_asset_id)
     if asset is None:
         raise HTTPException(404, "Input file not found")

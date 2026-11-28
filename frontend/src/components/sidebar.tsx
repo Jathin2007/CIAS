@@ -12,6 +12,7 @@ import {
   Gauge,
   HardDrive,
   ListChecks,
+  LogOut,
   Menu,
   Clapperboard,
   Settings,
@@ -25,6 +26,7 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { useAuth } from "@/components/auth";
 
 type Item = { label: string; href?: string; icon: LucideIcon; phase?: number };
 
@@ -65,7 +67,7 @@ const SECTIONS: { title: string; items: Item[] }[] = [
   {
     title: "Governance",
     items: [
-      { label: "Security & Audit", icon: ShieldCheck, phase: 5 },
+      { label: "Security & Audit", href: "/security", icon: ShieldCheck },
       { label: "Reports", icon: FileText, phase: 5 },
       { label: "Settings", icon: Settings, phase: 5 },
     ],
@@ -134,6 +136,23 @@ function Brand() {
   );
 }
 
+function Account() {
+  const { user, signOut } = useAuth();
+  if (!user) return null;
+  return (
+    <div className="mt-4 flex items-center justify-between gap-2 border-t border-line px-3 pt-4">
+      <Link href="/security" className="min-w-0 hover:text-terracotta">
+        <div className="truncate text-[13px] font-medium">{user.username}</div>
+        <div className="font-mono text-[10.5px] text-muted">{user.role}</div>
+      </Link>
+      <button type="button" onClick={signOut} className="flex items-center gap-1 text-[12px] text-muted hover:text-ink" title="Sign out">
+        <LogOut size={13} aria-hidden />
+        Sign out
+      </button>
+    </div>
+  );
+}
+
 export function Sidebar() {
   const [open, setOpen] = useState(false);
 
@@ -155,6 +174,7 @@ export function Sidebar() {
       {open && (
         <div className="border-b border-line bg-bg px-2 py-4 lg:hidden">
           <NavList onNavigate={() => setOpen(false)} />
+          <Account />
         </div>
       )}
 
@@ -171,9 +191,10 @@ export function Sidebar() {
         <div className="flex-1 overflow-y-auto">
           <NavList />
         </div>
-        <div className="mt-4 flex items-center gap-2 border-t border-line px-3 pt-4 font-mono text-[10.5px] text-muted">
+        <Account />
+        <div className="mt-3 flex items-center gap-2 px-3 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          Phase 5B · v0.6.0
+          Phase 5 · v0.7.0
         </div>
       </aside>
     </>

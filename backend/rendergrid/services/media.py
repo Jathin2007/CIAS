@@ -49,7 +49,8 @@ def apply_probe(asset: MediaAsset, result: ProbeResult) -> None:
     asset.probe = result.raw
 
 
-def ingest_upload(db: Session, stream: BinaryIO, filename: str | None) -> MediaAsset:
+def ingest_upload(db: Session, stream: BinaryIO, filename: str | None,
+                  owner_id: uuid.UUID | None = None) -> MediaAsset:
     settings = get_settings()
     name = display_name(filename)
     ext = Path(name).suffix.lower()
@@ -80,7 +81,7 @@ def ingest_upload(db: Session, stream: BinaryIO, filename: str | None) -> MediaA
     asset = MediaAsset(
         id=asset_id, kind="upload", original_filename=name, stored_path=rel,
         content_type=CONTENT_TYPES.get(ext, "application/octet-stream"),
-        size_bytes=size, sha256=digest,
+        size_bytes=size, sha256=digest, owner_id=owner_id,
     )
     apply_probe(asset, result)
     db.add(asset)

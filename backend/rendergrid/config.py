@@ -37,6 +37,18 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # ---- Authentication (Phase 5) ----
+    session_ttl_hours: int = 12            # absolute lifetime of a browser session
+    session_idle_minutes: int = 120        # signed out after this long without a request
+    api_token_days: int = 90               # lifetime of a script token (scripts/create-admin.sh)
+    cookie_secure: bool = False            # True when served over HTTPS; localhost is plain HTTP
+    login_max_failures: int = 5            # per username per window, then 429
+    login_ip_max_attempts: int = 30        # per client address per window
+    login_window_seconds: int = 900
+    write_rate_per_minute: int = 120       # state-changing requests per user
+    upload_rate_per_10min: int = 30
+    ai_rate_per_minute: int = 10
+
     # ---- Storage mode (Phase 5A) ----
     # local: everything on the Docker volume; works offline, needs no AWS.
     # s3:    hybrid — media stays on the volume for FFmpeg, and every upload and output is also

@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from rendergrid import queue
+from rendergrid.security.deps import Caller, require
 from rendergrid.db import get_db
 from rendergrid.models import ClusterEvent, ClusterPolicy, Job, MetricSample
 from rendergrid.schemas import PolicyIn
@@ -40,7 +41,7 @@ def cluster(db: Session = Depends(get_db)):
 
 
 @router.put("/cluster/policy")
-def set_policy(body: PolicyIn, db: Session = Depends(get_db)):
+def set_policy(body: PolicyIn, _: Caller = Depends(require("admin")), db: Session = Depends(get_db)):
     if body.min_workers > body.max_workers:
         raise HTTPException(422, "min_workers must not exceed max_workers")
     p = _policy(db)

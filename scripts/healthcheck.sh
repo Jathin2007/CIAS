@@ -3,10 +3,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 API="http://localhost:${RG_API_PORT:-8100}/api/v1"
+source "$(dirname "$0")/lib-auth.sh"
 docker compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
 echo
 curl -fsS -m 5 "$API/health" && echo || echo "API health endpoint unreachable"
-curl -fsS -m 5 "$API/system/overview" | python3 -c "
+rgcurl -fsS -m 5 "$API/system/overview" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
 w = d['workers']

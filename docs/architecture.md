@@ -326,6 +326,44 @@ Workers (SQS mode, with the consume-only role):
 
 Both are well under the free tier of 1M requests a month.
 
+### ADR-13: Local accounts, roles and an audit log (Phase 5)
+
+**Problem.** Until now every port was bound to 127.0.0.1 and anyone at the keyboard could do
+anything. A demo with several people, and any process on this Mac, could change the worker
+policy, delete files or approve AI proposals, and nothing recorded who did.
+
+**Decision.**
+- **Accounts are local.** Rows in Postgres, scrypt hashes from the standard library (no new
+  dependency, works offline). There is no default password: the first admin is created at the
+  terminal with `scripts/create-admin.sh`.
+- **Sessions are opaque random tokens, not JWTs.** Postgres stores only their SHA-256, so they
+  can be revoked instantly, and changing a password or disabling an account ends every session.
+  - Browsers carry the token in an HttpOnly, SameSite=Strict cookie.
+  - Scripts send a separate 90-day Bearer token, kept in a curl config file so it never appears
+    in `ps`.
+- **CSRF guard.** Other ports on localhost count as the same *site*, so SameSite alone does not
+  stop them. Cookie-authenticated writes therefore also need the `X-RenderGrid-Request` header,
+  which forces a CORS preflight against an explicit allowlist, and an allowlisted Origin.
+- **Three ordered roles, checked by the API on every route.** The UI only hides controls that
+  would be refused.
+  - Viewers read.
+  - Operators create, and change only what they own.
+  - Admins hold the cluster, storage, queue and account controls.
+- **Ownership.** Rows created before Phase 5 have no owner and are admin-managed.
+- **AI proposals.** Approving one executes it as the approver, so it needs the permission of the
+  change itself.
+- **Audit log.** A pure-ASGI middleware records every state-changing or refused request after the
+  response: user, route *template*, path parameters, outcome and status, never bodies. It writes
+  in its own transaction, so a failed request is still recorded. Sign-ins are recorded by the
+  login route.
+
+**Consequences.**
+- Every API call except `/health` and sign-in needs a session, so scripts need a token.
+- Sign-in costs about 0.1 s of hashing by design.
+- Rate limits are fixed Redis windows, which is approximate at window edges.
+- The audit log is append-only by API (there is no delete route), but anyone with database access
+  can still edit it. Tamper evidence (hash chaining or external shipping) is not implemented.
+
 ## 4. Data model
 
 - `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
@@ -360,5 +398,5 @@ not a claim about multi-machine scaling.
 
 | Phase | Architectural change |
 |---|---|
-| 5 | Visual DAG builder (React Flow), Chaos Lab (stops only labelled test workers, with user confirmation), Benchmark Lab (stored, timestamped runs with CSV and HTML export), cost model with user-entered prices (always labelled hypothetical), authentication and RBAC, and audit log. |
+| 5 | Visual DAG builder (React Flow), Chaos Lab (stops only labelled test workers, with user confirmation), Benchmark Lab (stored, timestamped runs with CSV and HTML export), cost model with user-entered prices (always labelled hypothetical). Authentication, RBAC and the audit log are done (ADR-13). |
 | 6 | Optional local Whisper transcription and transcript-grounded Q&A, one heavy AI task at a time. |

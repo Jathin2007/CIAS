@@ -9,6 +9,7 @@ from rendergrid.cloud.credentials import CredentialsUnavailable
 from rendergrid.cloud.queues import SEMANTICS, QueueError, call_counts, get_queue
 from rendergrid.config import get_settings
 from rendergrid.db import get_db
+from rendergrid.security.deps import Caller, require
 
 router = APIRouter(prefix="/queue", tags=["queue"])
 
@@ -50,7 +51,7 @@ STATS_TTL = 15.0
 
 
 @router.get("/dlq")
-def dlq():
+def dlq(_: Caller = Depends(require("admin"))):
     try:
         return {"messages": _sqs().dlq_peek()}
     except QueueError as exc:
@@ -58,7 +59,7 @@ def dlq():
 
 
 @router.post("/dlq/{message_id}/redrive")
-def redrive(message_id: str):
+def redrive(message_id: str, _: Caller = Depends(require("admin"))):
     try:
         return {"redriven": message_id, "new_message_id": _sqs().dlq_redrive(message_id)}
     except QueueError as exc:
@@ -66,7 +67,7 @@ def redrive(message_id: str):
 
 
 @router.post("/dlq/{message_id}/delete")
-def delete(message_id: str):
+def delete(message_id: str, _: Caller = Depends(require("admin"))):
     try:
         _sqs().dlq_delete(message_id)
     except QueueError as exc:
@@ -75,7 +76,7 @@ def delete(message_id: str):
 
 
 @router.post("/diagnostics/round-trip")
-def round_trip():
+def round_trip(_: Caller = Depends(require("admin"))):
     q = _sqs()
     if not q.dlq_url:
         raise HTTPException(409, "RG_SQS_DLQ_URL is not set")
@@ -83,7 +84,7 @@ def round_trip():
 
 
 @router.post("/test/poison")
-def poison():
+def poison(_: Caller = Depends(require("admin"))):
     """Demo of dead-lettering: send a message workers cannot process. After 3 receives,
     SQS itself moves it to the DLQ (≈ 15–30 s with idle workers)."""
     try:

@@ -63,9 +63,10 @@ def backoff_seconds(attempts: int) -> int:
 
 # ---- creation -----------------------------------------------------------------
 
-def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset, source: Path) -> Job:
+def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset, source: Path,
+               owner_id: uuid.UUID | None = None) -> Job:
     settings = get_settings()
-    job = Job(type=payload.type, status="queued", strategy=payload.strategy,
+    job = Job(type=payload.type, status="queued", strategy=payload.strategy, owner_id=owner_id,
               params=payload.params, input_asset_id=asset.id,
               mode=payload.mode, priority=PRIORITY_VALUE[payload.priority],
               max_parallel=MODE_PARALLELISM[payload.mode],
@@ -323,6 +324,8 @@ def complete_task(db: Session, r: redis.Redis, task: Task, worker_id: str, *, ou
                   output_asset: MediaAsset | None = None, message: str = "") -> bool:
     """Record a finished task (fenced on ownership). Finishing the final task completes the job."""
     if output_asset is not None:
+        # Outputs belong to whoever owns the job (NULL for jobs created before authentication).
+        output_asset.owner_id = db.scalar(select(Job.owner_id).where(Job.id == task.job_id))
         db.add(output_asset)
         db.flush()
     res = db.execute(update(Task).where(_owned(task.id, worker_id)).values(

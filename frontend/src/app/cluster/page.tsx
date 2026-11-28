@@ -7,6 +7,7 @@ import { Button, Empty, ErrorNote, PageHeader, Section, Stat } from "@/component
 import { api, type ClusterWorker, type MetricSeries, type Policy } from "@/lib/api";
 import { bytes, duration, relative, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
+import { useCan } from "@/components/auth";
 
 const HEALTH: Record<ClusterWorker["health"], string> = {
   healthy: "text-sage",
@@ -144,6 +145,7 @@ function PolicyEditor({ current, onSaved }: { current: Policy; onSaved: () => vo
 
 export default function ClusterPage() {
   const cluster = usePoll(api.cluster, 2500);
+  const canEdit = useCan("admin");
   const series = usePoll(() => api.metrics(15), 10000);
   const c = cluster.data;
   const s = c?.state;
@@ -181,7 +183,14 @@ export default function ClusterPage() {
         </p>
       )}
 
-      <Section title="Policy">{c && <PolicyEditor current={c.policy} onSaved={cluster.refresh} />}</Section>
+      <Section title="Policy">
+        {c &&
+          (canEdit ? (
+            <PolicyEditor current={c.policy} onSaved={cluster.refresh} />
+          ) : (
+            <p className="font-mono text-[12px] text-muted">Only admins can change the worker policy.</p>
+          ))}
+      </Section>
 
       <Section title="Workers" note="Managed containers (rendergrid-mw-*), joined with their Redis heartbeats and Docker stats.">
         {s && s.workers.length > 0 ? (

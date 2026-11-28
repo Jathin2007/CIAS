@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from rendergrid import storage
 from rendergrid.config import get_settings
+from rendergrid.security.deps import Caller, ensure_owner, limited, require
 from rendergrid.db import get_db
 from rendergrid.models import MediaAsset
 from rendergrid.schemas import MediaDetail, MediaOut
@@ -25,14 +26,15 @@ def get_asset(db: Session, asset_id: uuid.UUID) -> MediaAsset:
 
 
 @router.post("", response_model=MediaDetail, status_code=201)
-def upload(request: Request, file: UploadFile, db: Session = Depends(get_db)):
+def upload(request: Request, file: UploadFile, caller: Caller = Depends(require("operator")),
+           _l: Caller = Depends(limited("upload", "upload_rate_per_10min", 600)), db: Session = Depends(get_db)):
     settings = get_settings()
     # Early reject on declared size (multipart overhead allowance: 1 MB).
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > settings.max_upload_bytes + 1024 * 1024:
         raise HTTPException(413, f"File exceeds the {settings.max_upload_mb} MB upload limit")
     try:
-        return ingest_upload(db, file.file, file.filename)
+        return ingest_upload(db, file.file, file.filename, owner_id=caller.user_id)
     except MediaRejected as exc:
         raise HTTPException(exc.status, exc.detail) from exc
     finally:
@@ -103,8 +105,9 @@ def media_link(asset_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.delete("/{asset_id}", status_code=204)
-def delete_media(asset_id: uuid.UUID, db: Session = Depends(get_db)):
+def delete_media(asset_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     asset = get_asset(db, asset_id)
+    ensure_owner(caller, asset.owner_id, "file")
     try:
         delete_asset(db, asset)
     except MediaInUse as exc:

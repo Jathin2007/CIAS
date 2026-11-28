@@ -104,9 +104,22 @@
 - [ ] AWS Budgets alert (skipped by the owner for now; needs an e-mail address)
 
 ## Phase 5 — Advanced platform
+Security and governance (done, v0.7.0 — see docs/phase-5-security-report.md):
+- [x] Local accounts; scrypt password hashing (N=2^15, r=8, p=3); NIST-style length policy; constant-time checks
+- [x] Opaque session tokens (only SHA-256 stored), HttpOnly SameSite=Strict cookie, 2 h idle / 12 h absolute
+- [x] Script tokens (Bearer, 90 days) kept in git-ignored `.api-token` as curl config; scripts updated
+- [x] Roles viewer < operator < admin on every route; ownership on media, jobs, workflow runs, outputs
+- [x] AI proposals need the permission of the change they make; approver recorded
+- [x] CSRF guard (custom header + Origin check + CORS allowlist with credentials)
+- [x] Rate limits: login per username and per address, writes per user, uploads, AI
+- [x] Append-only audit log of every change, refusal and sign-in (no request bodies); Security & Audit page
+- [x] First admin created at the terminal (`scripts/create-admin.sh`); never a default password
+- [x] 135 tests (14 new); live check in the browser and smoke test with a script token
+- [x] Storage Manager (delivered in Phase 5A)
+
+Still planned in Phase 5 (each needs the owner's go-ahead):
 - [ ] Workflow Builder (React Flow) · Chaos Lab · Benchmark Lab (CSV/HTML export)
-- [ ] Cost estimator (user-configured prices; clearly hypothetical) · Reports
-- [ ] Local auth, password hashing, RBAC, ownership, audit log, rate limits · Storage Manager · Settings
+- [ ] Cost estimator (user-configured prices; clearly hypothetical) · Reports · Settings
 
 ## Phase 6 — Optional AI media
 - [ ] Whisper transcription, subtitles, summaries, chapters, transcript Q&A, highlights, scene detection

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { dispatchApi, type QueueStats } from "@/lib/api";
 import { dateTime, duration } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
+import { useCan } from "./auth";
 import { Button, Empty, ErrorNote, Section } from "./ui";
 
 function QueueCard({ q, label }: { q: QueueStats; label: string }) {
@@ -34,7 +35,8 @@ function QueueCard({ q, label }: { q: QueueStats; label: string }) {
 export function DispatchPanel() {
   const st = usePoll(dispatchApi.status, 10000); // server caches SQS stats for 15 s
   const sqs = st.data?.mode === "sqs";
-  const dlq = usePoll(() => (sqs ? dispatchApi.dlq() : Promise.resolve({ messages: [] })), 20000, [sqs]);
+  const isAdmin = useCan("admin");
+  const dlq = usePoll(() => (sqs && isAdmin ? dispatchApi.dlq() : Promise.resolve({ messages: [] })), 20000, [sqs, isAdmin]);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const act = (fn: () => Promise<unknown>, done: (r: unknown) => string) => async () => {
@@ -77,7 +79,8 @@ export function DispatchPanel() {
         </p>
       )}
 
-      {sqs && (
+      {sqs && !isAdmin && <p className="mt-5 font-mono text-[11px] text-muted">Dead letters and SQS diagnostics are for admins.</p>}
+      {sqs && isAdmin && (
         <div className="mt-5">
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <span className="eyebrow mr-2">Dead letters</span>

@@ -88,6 +88,7 @@ workers/ orchestration/ ai/ monitoring/ infrastructure/ benchmarks/  — reserve
 ```bash
 ./scripts/start.sh                    # build + start, creates .env on first run
 ./scripts/stop.sh                     # stop, keep data
+./scripts/create-admin.sh [user] [role]   # create an account (prompted password); admin also gets .api-token
 ./scripts/smoke-test.sh               # live end-to-end (SMOKE_STRATEGY=segmented for parallel)
 ./scripts/workers.sh 2                # pin the pool at 1–3 workers; `auto` restores autoscaling
 aws login --profile rendergrid        # (on the Mac) refresh the owner's session for hybrid mode
@@ -150,6 +151,19 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
   `unsupported` with a reason). Validation covers references, cycles, params, media type/duration flow;
   `cross_check` compares the plan with the request text. Steps run as ordinary jobs.
 - Everything AI-related returns 503 when Ollama is down; media processing is unaffected.
+
+## Accounts and audit (Phase 5)
+
+- Every route except `/health`, `/auth/status` and `/auth/login` needs a session (`security/deps.py`).
+  New routes that change state must take `require("operator")` or `require("admin")`, and call
+  `ensure_owner` for objects with an `owner_id`. Pass `owner_id=caller.user_id` when creating rows.
+- Never add a default account or password; accounts come from `rendergrid.manage` (password via
+  getpass or `RG_NEW_PASSWORD`, never argv) or an admin in the UI. Never log or audit request bodies.
+- Browser writes need the `X-RenderGrid-Request: 1` header (the frontend `request()` adds it); scripts use
+  `rgcurl` from `scripts/lib-auth.sh`, which reads the git-ignored `.api-token`. Never commit it.
+- The audit middleware records every non-GET and every 403; do not add a route that deletes audit rows.
+- Tests: the `client` fixture is a signed-in admin, `anon` is signed out, `new_client(name, role)` makes
+  others. Hashing is cheap in tests only (`conftest.py`); production parameters are asserted.
 
 ## Style
 

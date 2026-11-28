@@ -269,12 +269,12 @@ class WorkflowRejected(Exception):
 
 
 def start(db: Session, r: redis.Redis, wf: WorkflowIn, asset: MediaAsset, origin: str,
-          prompt: str | None = None) -> WorkflowRun:
+          prompt: str | None = None, owner_id: uuid.UUID | None = None) -> WorkflowRun:
     v = validate(wf, asset)
     if not v.valid:
         raise WorkflowRejected(v.as_dict())
     run = WorkflowRun(name=wf.name, origin=origin, prompt=prompt, dag=wf.model_dump(),
-                      estimate=estimate(db, wf, v, asset), input_asset_id=asset.id, status="running")
+                      estimate=estimate(db, wf, v, asset), input_asset_id=asset.id, status="running", owner_id=owner_id)
     db.add(run)
     db.flush()
     for sid in v.order:
@@ -339,7 +339,7 @@ def advance(db: Session, r: redis.Redis, run_id: uuid.UUID) -> None:
                 input_asset = db.get(Job, parent.job_id).output_asset
             try:
                 job = job_svc.create_job(db, r, _job_payload(s, run, input_asset), input_asset,
-                                         storage.resolve(input_asset.stored_path))
+                                         storage.resolve(input_asset.stored_path), owner_id=run.owner_id)
             except job_svc.JobRejected as exc:
                 s.status = "failed"
                 run.status, run.error, run.finished_at = "failed", f"Step {s.step_id}: {exc}", job_svc.now()

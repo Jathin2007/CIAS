@@ -8,7 +8,10 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 5B (hybrid cloud).** Optional hybrid mode keeps every upload and output in a
+> **Status: Phase 5 (security) in progress.** Local accounts with viewer, operator and admin
+> roles, per-user ownership, rate limits and an audit log of every change and sign-in; create the
+> first admin with `./scripts/create-admin.sh`.
+> Phase 5B (hybrid cloud): optional hybrid mode keeps every upload and output in a
 > private, versioned Amazon S3 bucket and can dispatch tasks through Amazon SQS with a dead-letter
 > queue, using least-privilege roles and an isolated credential broker; local mode still works fully
 > offline.
@@ -37,6 +40,7 @@ the demo and smoke scripts.
 - API docs (OpenAPI): http://localhost:8100/docs
 
 ```bash
+./scripts/create-admin.sh   # first run: create your admin account + a token for the scripts
 ./scripts/smoke-test.sh     # end-to-end: upload → compress → download → verify
 SMOKE_STRATEGY=segmented ./scripts/smoke-test.sh   # same, using parallel segments
 ./scripts/workers.sh 2      # pin the pool at N workers; `./scripts/workers.sh auto` to autoscale

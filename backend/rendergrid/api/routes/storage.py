@@ -14,6 +14,7 @@ from rendergrid.cloud import sync
 from rendergrid.cloud.credentials import CredentialsUnavailable
 from rendergrid.cloud.object_store import StoreError, get_store
 from rendergrid.config import get_settings
+from rendergrid.security.deps import Caller, ensure_owner, require
 from rendergrid.db import get_db
 from rendergrid.models import MediaAsset
 
@@ -27,10 +28,12 @@ def _store_or_503():
         raise HTTPException(503, f"Cloud storage unavailable: {exc}") from exc
 
 
-def _asset(db: Session, asset_id: uuid.UUID) -> MediaAsset:
+def _asset(db: Session, asset_id: uuid.UUID, caller: Caller | None = None) -> MediaAsset:
     a = db.get(MediaAsset, asset_id)
     if a is None:
         raise HTTPException(404, "File not found")
+    if caller is not None:  # changing a file: owner or admin
+        ensure_owner(caller, a.owner_id, "file")
     return a
 
 
@@ -70,7 +73,7 @@ def diagnostics(refresh: bool = False):
 
 
 @router.post("/diagnostics/round-trip")
-def round_trip():
+def round_trip(_: Caller = Depends(require("admin"))):
     store = _store_or_503()
     if not store.remote:
         raise HTTPException(409, "Local mode: there is no cloud storage to test")
@@ -88,26 +91,26 @@ def assets(limit: int = 100, db: Session = Depends(get_db)):
 
 
 @router.post("/assets/{asset_id}/evict")
-def evict(asset_id: uuid.UUID, db: Session = Depends(get_db)):
+def evict(asset_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     try:
-        a = sync.evict_local(db, _asset(db, asset_id))
+        a = sync.evict_local(db, _asset(db, asset_id, caller))
     except sync.StorageActionError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"id": str(a.id), "local_present": a.local_present}
 
 
 @router.post("/assets/{asset_id}/restore-local")
-def restore_local(asset_id: uuid.UUID, db: Session = Depends(get_db)):
+def restore_local(asset_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     try:
-        a = sync.restore_local(db, _asset(db, asset_id))
+        a = sync.restore_local(db, _asset(db, asset_id, caller))
     except (sync.StorageActionError, StoreError) as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"id": str(a.id), "local_present": a.local_present}
 
 
 @router.post("/assets/{asset_id}/resync")
-def resync(asset_id: uuid.UUID, db: Session = Depends(get_db)):
-    a = _asset(db, asset_id)
+def resync(asset_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
+    a = _asset(db, asset_id, caller)
     if get_settings().storage_mode != "s3":
         raise HTTPException(409, "Local mode: nothing to sync")
     if a.sync_status not in ("failed", "local_only"):
@@ -129,10 +132,10 @@ def versions(asset_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/assets/{asset_id}/versions/{version_id}/restore")
-def restore_version(asset_id: uuid.UUID, version_id: str, db: Session = Depends(get_db)):
+def restore_version(asset_id: uuid.UUID, version_id: str, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     """Recover a file (e.g. after an accidental delete marker) by making a version current again.
     The restored object must carry the same SHA-256 the database recorded."""
-    a = _asset(db, asset_id)
+    a = _asset(db, asset_id, caller)
     if not a.object_key:
         raise HTTPException(409, "This file has no S3 copy")
     store = _store_or_503()
@@ -152,7 +155,7 @@ def restore_version(asset_id: uuid.UUID, version_id: str, db: Session = Depends(
 
 
 @router.get("/objects")
-def objects(sub: str = "", limit: int = 200):
+def objects(sub: str = "", limit: int = 200, _: Caller = Depends(require("admin"))):
     """Browse the app prefix (only — the role cannot list anything else)."""
     store = _store_or_503()
     if not store.remote:

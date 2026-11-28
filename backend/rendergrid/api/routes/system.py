@@ -12,9 +12,10 @@ from rendergrid.db import get_db
 from rendergrid.models import JOB_STATUSES, TASK_STATUSES, Job, JobEvent, MediaAsset, Task
 
 router = APIRouter(tags=["system"])
+public_router = APIRouter(tags=["system"])  # no sign-in: used by healthchecks
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health(db: Session = Depends(get_db)):
     checks = {}
     try:

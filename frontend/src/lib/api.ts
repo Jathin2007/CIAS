@@ -272,14 +272,31 @@ export class ApiError extends Error {
   }
 }
 
+/** Sent on every request. The API refuses cookie-authenticated writes without it, and a page on
+ *  another origin cannot add it without passing CORS — this is the CSRF guard. */
+export const GUARD_HEADER = { "X-RenderGrid-Request": "1" } as const;
+
+/** Fired on any 401 so the auth provider can send the user to the sign-in page. */
+export const UNAUTHORIZED_EVENT = "rg:unauthorized";
+
+function signedOut(status: number) {
+  if (status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${V1}${path}`, { cache: "no-store", ...init });
+    res = await fetch(`${V1}${path}`, {
+      cache: "no-store",
+      credentials: "include",
+      ...init,
+      headers: { ...GUARD_HEADER, ...(init?.headers || {}) },
+    });
   } catch {
     throw new ApiError(0, `Cannot reach the RenderGrid API at ${API_URL}`);
   }
   if (!res.ok) {
+    signedOut(res.status);
     let detail = res.statusText;
     try {
       const body = await res.json();
@@ -335,6 +352,8 @@ export function uploadMedia(file: File, onProgress: (fraction: number) => void):
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${V1}/media`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("X-RenderGrid-Request", "1");
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       let body: { detail?: string } & Partial<Media> = {};
@@ -344,7 +363,10 @@ export function uploadMedia(file: File, onProgress: (fraction: number) => void):
         /* ignore */
       }
       if (xhr.status === 201) resolve(body as Media);
-      else reject(new ApiError(xhr.status, body.detail || `Upload failed (${xhr.status})`));
+      else {
+        signedOut(xhr.status);
+        reject(new ApiError(xhr.status, body.detail || `Upload failed (${xhr.status})`));
+      }
     };
     xhr.onerror = () => reject(new ApiError(0, `Cannot reach the RenderGrid API at ${API_URL}`));
     const form = new FormData();
@@ -526,7 +548,8 @@ export const ai = {
     try {
       res = await fetch(`${V1}/ai/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...GUARD_HEADER },
         body: JSON.stringify({ question, history }),
         signal,
       });
@@ -535,7 +558,15 @@ export const ai = {
       return;
     }
     if (!res.ok || !res.body) {
-      onEvent({ type: "error", message: `Copilot request failed (${res.status})` });
+      signedOut(res.status);
+      let detail = `Copilot request failed (${res.status})`;
+      try {
+        const body = await res.json();
+        if (typeof body.detail === "string") detail = body.detail;
+      } catch {
+        /* non-JSON */
+      }
+      onEvent({ type: "error", message: detail });
       return;
     }
     const reader = res.body.getReader();
@@ -676,4 +707,77 @@ export const dispatchApi = {
   remove: (id: string) => request<{ deleted: string }>(`/queue/dlq/${encodeURIComponent(id)}/delete`, { method: "POST" }),
   roundTrip: () => request<{ ok: boolean; send_ms?: number; receive_ms?: number; delete_ms?: number; error?: string; queue?: string }>("/queue/diagnostics/round-trip", { method: "POST" }),
   poison: () => request<{ message_id: string }>("/queue/test/poison", { method: "POST" }),
+};
+
+// ---- Phase 5: accounts, sessions, audit ------------------------------------------------------
+
+export type Role = "viewer" | "operator" | "admin";
+export const ROLES: Role[] = ["viewer", "operator", "admin"];
+export const ROLE_NOTE: Record<Role, string> = {
+  viewer: "reads everything, changes nothing",
+  operator: "uploads, runs jobs and workflows, uses the Copilot; changes only their own work",
+  admin: "everything, including worker policy, storage and queue administration, accounts and the audit log",
+};
+
+export interface User {
+  id: string;
+  username: string;
+  role: Role;
+  disabled: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  password_changed_at: string;
+  session?: { id: string; expires_at: string };
+}
+
+export interface SessionRow {
+  id: string;
+  username: string;
+  client: string;
+  ip: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
+export type AuditOutcome = "ok" | "denied" | "failed" | "error" | "limited";
+
+export interface AuditEventRow {
+  id: number;
+  ts: string;
+  username: string;
+  action: string;
+  target: string;
+  outcome: AuditOutcome;
+  status_code: number | null;
+  ip: string;
+  detail: Record<string, unknown>;
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const authApi = {
+  status: () => request<{ users_exist: boolean; bootstrap: string }>("/auth/status"),
+  me: () => request<User>("/auth/me"),
+  login: (username: string, password: string) => request<User>("/auth/login", json({ username, password })),
+  logout: () => request<{ signed_out: boolean }>("/auth/logout", { method: "POST" }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ changed: boolean }>("/auth/password", json({ current_password, new_password })),
+  mySessions: () => request<SessionRow[]>("/auth/sessions"),
+  allSessions: () => request<SessionRow[]>("/auth/sessions/all"),
+  revokeSession: (id: string) => request<{ revoked: boolean }>(`/auth/sessions/${id}/revoke`, { method: "POST" }),
+  users: () => request<User[]>("/auth/users"),
+  createUser: (username: string, password: string, role: Role) => request<User>("/auth/users", json({ username, password, role })),
+  updateUser: (id: string, patch: { role?: Role; disabled?: boolean }) =>
+    request<User>(`/auth/users/${id}`, { ...json(patch), method: "PUT" }),
+  resetPassword: (id: string, new_password: string) => request<{ reset: boolean }>(`/auth/users/${id}/password`, json({ new_password })),
+  audit: (q: { outcome?: AuditOutcome; username?: string; action?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]));
+    return request<{ events: AuditEventRow[]; today: Partial<Record<AuditOutcome, number>> }>(`/audit${params.size ? `?${params}` : ""}`);
+  },
 };

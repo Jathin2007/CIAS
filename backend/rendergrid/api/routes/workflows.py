@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from rendergrid import queue
 from rendergrid.db import get_db
+from rendergrid.security.deps import Caller, ensure_owner, require
 from rendergrid.models import Job, MediaAsset, WorkflowRun
 from rendergrid.schemas import MediaOut
 from rendergrid.services import workflows as wf_svc
@@ -59,14 +60,15 @@ def _run_view(db: Session, run: WorkflowRun) -> dict:
 
 
 @router.post("/validate")
-def validate(body: PlanIn, db: Session = Depends(get_db)):
+def validate(body: PlanIn, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     return wf_svc.plan(db, body.workflow, _asset(db, body.input_asset_id), prompt=body.prompt)
 
 
 @router.post("", status_code=201)
-def run(body: RunIn, db: Session = Depends(get_db)):
+def run(body: RunIn, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     try:
-        r = wf_svc.start(db, queue.get_redis(), body.workflow, _asset(db, body.input_asset_id), body.origin, body.prompt)
+        r = wf_svc.start(db, queue.get_redis(), body.workflow, _asset(db, body.input_asset_id), body.origin, body.prompt,
+                         owner_id=caller.user_id)
     except wf_svc.WorkflowRejected as exc:
         raise HTTPException(422, {"message": "Workflow is not valid", "validation": exc.validation}) from exc
     return _run_view(db, r)
@@ -89,8 +91,9 @@ def get_run(run_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/{run_id}/cancel")
-def cancel(run_id: uuid.UUID, db: Session = Depends(get_db)):
+def cancel(run_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     r = db.get(WorkflowRun, run_id)
     if r is None:
         raise HTTPException(404, "Workflow run not found")
+    ensure_owner(caller, r.owner_id, "workflow run")
     return _run_view(db, wf_svc.cancel(db, r))

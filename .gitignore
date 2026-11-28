@@ -34,3 +34,6 @@ infrastructure/aws/rendered/
 infrastructure/terraform/.terraform/
 infrastructure/terraform/*.tfstate*
 infrastructure/terraform/terraform.tfvars
+
+# Script token for scripts/*.sh (scripts/create-admin.sh)
+.api-token

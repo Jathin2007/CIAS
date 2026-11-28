@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from rendergrid import queue, storage
+from rendergrid.security.deps import Caller, ensure_owner, limited, require
 from rendergrid.db import get_db
 from rendergrid.media.ffmpeg import tail
 from rendergrid.models import Job, MediaAsset, Task
@@ -25,6 +26,12 @@ def get_job(db: Session, job_id: uuid.UUID) -> Job:
     return job
 
 
+def owned_job(db: Session, job_id: uuid.UUID, caller: Caller) -> Job:
+    job = get_job(db, job_id)
+    ensure_owner(caller, job.owner_id, "job")
+    return job
+
+
 def detail(db: Session, job: Job) -> JobDetail:
     db.refresh(job)
     data = svc.with_stats(job, svc.job_stats(db, [job.id]))
@@ -32,7 +39,7 @@ def detail(db: Session, job: Job) -> JobDetail:
 
 
 @router.post("/jobs", response_model=JobOut, status_code=201)
-def create_job(payload: JobCreate, db: Session = Depends(get_db)):
+def create_job(payload: JobCreate, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, payload.input_asset_id)
     if asset is None:
         raise HTTPException(422, "input_asset_id must reference an existing file")
@@ -44,7 +51,8 @@ def create_job(payload: JobCreate, db: Session = Depends(get_db)):
         except (StorageActionError, StoreError) as exc:
             raise HTTPException(409, f"Input is not on the local volume and could not be restored: {exc}") from exc
     try:
-        job = svc.create_job(db, queue.get_redis(), payload, asset, storage.resolve(asset.stored_path))
+        job = svc.create_job(db, queue.get_redis(), payload, asset, storage.resolve(asset.stored_path),
+                             owner_id=caller.user_id)
     except svc.JobRejected as exc:
         db.rollback()
         raise HTTPException(422, str(exc)) from exc
@@ -71,8 +79,8 @@ def job_detail(job_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobDetail)
-def cancel_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    return detail(db, svc.request_cancel(db, get_job(db, job_id)))
+def cancel_job(job_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
+    return detail(db, svc.request_cancel(db, owned_job(db, job_id, caller)))
 
 
 def _transition(fn, db: Session, job: Job, *args):
@@ -83,19 +91,19 @@ def _transition(fn, db: Session, job: Job, *args):
 
 
 @router.post("/jobs/{job_id}/pause", response_model=JobDetail)
-def pause_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    return _transition(svc.pause, db, get_job(db, job_id))
+def pause_job(job_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
+    return _transition(svc.pause, db, owned_job(db, job_id, caller))
 
 
 @router.post("/jobs/{job_id}/resume", response_model=JobDetail)
-def resume_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    return _transition(svc.resume, db, get_job(db, job_id), queue.get_redis())
+def resume_job(job_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
+    return _transition(svc.resume, db, owned_job(db, job_id, caller), queue.get_redis())
 
 
 @router.post("/jobs/{job_id}/retry", response_model=JobDetail)
-def retry_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+def retry_job(job_id: uuid.UUID, caller: Caller = Depends(require("operator")), db: Session = Depends(get_db)):
     """Retry a failed job from its checkpoint (completed tasks are reused)."""
-    return _transition(svc.retry_job, db, get_job(db, job_id), queue.get_redis())
+    return _transition(svc.retry_job, db, owned_job(db, job_id, caller), queue.get_redis())
 
 
 @router.get("/jobs/{job_id}/log", response_class=PlainTextResponse)

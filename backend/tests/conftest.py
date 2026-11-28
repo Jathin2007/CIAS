@@ -41,6 +41,14 @@ _ensure_test_db()
 from rendergrid.db import Base, SessionLocal, engine  # noqa: E402
 from rendergrid import models  # noqa: E402,F401
 from rendergrid.queue import get_redis  # noqa: E402
+from rendergrid.security import passwords  # noqa: E402
+
+# Production hashing costs ~0.1 s and 32 MiB per hash; tests use cheap parameters.
+# test_auth.py checks the production parameters separately.
+PROD_SCRYPT = (passwords.N, passwords.R, passwords.P)
+passwords.N, passwords.P = 2 ** 10, 1
+
+TEST_PASSWORD = "correct horse battery staple"
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -54,7 +62,7 @@ def schema():
 @pytest.fixture(autouse=True)
 def clean_state(schema):
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE job_events, tasks, workflow_steps, workflow_runs, jobs, media_assets, cluster_events, metric_samples, ai_actions, ai_interactions CASCADE"))
+        conn.execute(text("TRUNCATE job_events, tasks, workflow_steps, workflow_runs, jobs, media_assets, cluster_events, metric_samples, ai_actions, ai_interactions, audit_events, auth_sessions, users CASCADE"))
     get_redis().flushdb()
     yield
 
@@ -65,13 +73,37 @@ def db():
         yield session
 
 
-@pytest.fixture
-def client():
+def make_user(username: str, role: str):
+    from rendergrid.security import users
+    with SessionLocal() as db:
+        return users.create(db, username, TEST_PASSWORD, role)
+
+
+def new_client(username: str | None = None, role: str = "admin"):
+    """A TestClient as the browser would use it: the cross-site guard header on every request,
+    signed in as ``username`` (created with ``role``) unless username is None."""
     from fastapi.testclient import TestClient
 
     from rendergrid.api.main import app
 
-    with TestClient(app) as c:
+    c = TestClient(app, headers={"X-RenderGrid-Request": "1"})
+    if username:
+        make_user(username, role)
+        r = c.post("/api/v1/auth/login", json={"username": username, "password": TEST_PASSWORD})
+        assert r.status_code == 200, r.text
+    return c
+
+
+@pytest.fixture
+def client():
+    """Signed in as an admin, so pre-Phase-5 tests exercise behaviour, not permissions."""
+    with new_client("admin", "admin") as c:
+        yield c
+
+
+@pytest.fixture
+def anon():
+    with new_client() as c:
         yield c
 
 
