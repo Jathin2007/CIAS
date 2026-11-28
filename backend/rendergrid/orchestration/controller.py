@@ -28,7 +28,7 @@ from rendergrid.orchestration import metrics as m
 from rendergrid.orchestration.docker_api import DockerAPI, DockerError, NotManaged
 from rendergrid.orchestration.policy import Memory, Policy, Resources, Timing, WorkerView, decide
 from rendergrid.services import jobs as job_svc
-from rendergrid.services import scheduling
+from rendergrid.services import scheduling, workflows
 
 log = logging.getLogger("rendergrid.controller")
 DRAINING_KEY = "rg:controller:draining"   # hash container_id -> ISO time of drain request
@@ -65,6 +65,9 @@ class Controller:
         self.last_block: tuple[str, float] = ("", 0.0)
         self.last_prune = 0.0
         self.started_at = utcnow()
+        self.missing_since: dict[str, datetime] = {}   # container id → first tick without a heartbeat
+        self.image_id: str | None = None               # the build the controller (and new workers) run
+        self.last_tick: float | None = None
 
     # ---- events -------------------------------------------------------------------
     def event(self, kind: str, message: str, container: str | None = None, **data) -> None:
@@ -100,11 +103,18 @@ class Controller:
                     exit_code, oom = st.get("ExitCode"), bool(st.get("OOMKilled"))
                 except DockerError:
                     pass
+            hb = heartbeats.get(cid[:12])
+            if hb is not None or c["State"] != "running":
+                self.missing_since.pop(cid, None)
+            else:
+                self.missing_since.setdefault(cid, utcnow())
+            outdated = bool(self.image_id and c.get("ImageID") and c["ImageID"] != self.image_id)
             views.append(WorkerView(
                 container_id=cid, name=(c.get("Names") or ["/?"])[0].lstrip("/"), state=c["State"],
                 created_at=datetime.fromtimestamp(c["Created"], UTC), heartbeat=heartbeats.get(cid[:12]),
                 draining=cid in draining, drain_requested_at=parse_ts(draining.get(cid)),
-                exit_code=exit_code, oom_killed=oom))
+                exit_code=exit_code, oom_killed=oom, outdated=outdated,
+                missing_for=(utcnow() - self.missing_since[cid]).total_seconds() if cid in self.missing_since else 0.0))
         return views, containers
 
     def observe_resources(self) -> Resources:
@@ -150,7 +160,7 @@ class Controller:
                 elif a.kind == "drain":
                     queue.request_drain(self.r, a.worker_id)
                     self.r.hset(DRAINING_KEY, a.container_id, utcnow().isoformat())
-                    self.event("scale_down", f"Draining {a.worker_id}: {a.reason}", a.container_id[:12], **ctx)
+                    self.event(a.event or "scale_down", f"Draining {a.worker_id}: {a.reason}", a.container_id[:12], **ctx)
                 elif a.kind == "remove":
                     self.docker.remove(a.container_id)
                     self.r.hdel(DRAINING_KEY, a.container_id)
@@ -236,12 +246,22 @@ class Controller:
 
     # ---- loop -------------------------------------------------------------------------
     def tick(self) -> None:
+        mono = time.monotonic()
+        gap = mono - self.last_tick if self.last_tick is not None else 0.0
+        self.last_tick = mono
+        if gap > 3 * self.s.controller_tick_seconds:
+            # The host probably slept (the Docker VM was frozen). Heartbeat keys expired while
+            # nothing could run; give workers a fresh grace period instead of killing them.
+            self.missing_since.clear()
+            self.event("controller_resumed", f"Controller resumed after a {gap:.0f}s gap (host sleep or "
+                       "VM pause?); heartbeat timers reset", gap_seconds=round(gap, 1))
         policy = self.load_policy()
         workers, containers = self.observe_workers()
         with SessionLocal() as db:
             for job_id, old, new in scheduling.escalate_at_risk(db):
                 self.event("deadline_escalated", f"Job {str(job_id)[:8]}: deadline at risk, parallelism {old} → {new}")
             need, runnable, running = scheduling.demand(db)
+            workflows.advance_all(db, self.r)  # safety net: settle runs whose steps ended
         res = self.observe_resources()
         decision = decide(utcnow(), policy, workers, need, res, self.mem, self.timing)
         self.mem = decision.memory
@@ -254,6 +274,11 @@ class Controller:
         while not self.stop.is_set() and not self.docker.ping():
             log.warning("docker proxy not reachable yet; retrying")
             self.stop.wait(2)
+        try:  # our own container runs the current build; workers on any other image are outdated
+            import socket
+            self.image_id = self.docker.inspect_self(socket.gethostname()).get("Image")
+        except (DockerError, ValueError) as exc:
+            log.warning("could not determine own image (%s); rolling updates disabled", exc)
         adopted = len([c for c in self.docker.list_workers() if c["State"] == "running"])
         self.event("controller_started", f"Controller started; adopted {adopted} running worker(s)", adopted=adopted)
         while not self.stop.is_set():

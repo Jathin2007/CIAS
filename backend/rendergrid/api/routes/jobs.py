@@ -34,8 +34,8 @@ def detail(db: Session, job: Job) -> JobDetail:
 @router.post("/jobs", response_model=JobOut, status_code=201)
 def create_job(payload: JobCreate, db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, payload.input_asset_id)
-    if asset is None or asset.kind != "upload":
-        raise HTTPException(422, "input_asset_id must reference an uploaded file")
+    if asset is None:
+        raise HTTPException(422, "input_asset_id must reference an existing file")
     try:
         job = svc.create_job(db, queue.get_redis(), payload, asset, storage.resolve(asset.stored_path))
     except svc.JobRejected as exc:

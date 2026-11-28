@@ -38,11 +38,18 @@ from rendergrid.media import ffmpeg
 from rendergrid.media.ffmpeg import FFmpegCancelled, FFmpegError
 from rendergrid.media.probe import ProbeError, count_video_frames, probe
 from rendergrid.models import Job, MediaAsset, Task
-from rendergrid.schemas import CompressParams
+from rendergrid.schemas import PARAMS_BY_TYPE, AudioParams, CompressParams, ThumbnailParams, TrimParams
 from rendergrid.services import jobs as svc
 from rendergrid.services.media import apply_probe
 
 log = logging.getLogger("rendergrid.worker")
+
+
+HANDLED_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail")
+
+
+class UnknownTaskKind(Exception):
+    pass
 
 
 class VerificationError(Exception):
@@ -126,21 +133,33 @@ class Worker:
 
     def _execute(self, task: Task) -> str | None:
         task_id = task.id
-        with SessionLocal() as db:
-            task = db.get(Task, task_id)
-            job = db.get(Job, task.job_id)
-            ctx = TaskContext(
-                task=task, job_id=job.id, src=storage.resolve(job.input_asset.stored_path),
-                src_duration=job.input_asset.duration_s, src_name=job.input_asset.original_filename,
-                params=CompressParams.model_validate(job.params), job_dir_rel=storage.job_dir_rel(str(job.id)),
-            )
+        try:
+            with SessionLocal() as db:
+                task = db.get(Task, task_id)
+                job = db.get(Job, task.job_id)
+                if task.kind not in HANDLED_KINDS:
+                    raise UnknownTaskKind(f"this worker build cannot run '{task.kind}' tasks")
+                ctx = TaskContext(
+                    task=task, job_id=job.id, src=storage.resolve(job.input_asset.stored_path),
+                    src_duration=job.input_asset.duration_s, src_name=job.input_asset.original_filename,
+                    params=PARAMS_BY_TYPE.get(job.type, CompressParams).model_validate(job.params),
+                    job_dir_rel=storage.job_dir_rel(str(job.id)),
+                )
+        except Exception as exc:
+            # Fail the claimed task through the fenced path right away, instead of leaving it
+            # "running" until its lease expires (which would silently burn its attempts).
+            log.exception("could not prepare task %s", task_id)
+            with SessionLocal() as db:
+                return svc.fail_task(db, db.get(Task, task_id), self.id, f"Worker could not start task: {exc}",
+                                     retryable=True)
         self.current_task, self.current_kind, self.current_job = str(task_id), task.kind, str(ctx.job_id)
         self.publish_state()
 
         status: str | None = None
         try:
             handler = {"transcode": self._transcode, "video_segment": self._segment,
-                       "audio": self._audio, "assemble": self._assemble}[task.kind]
+                       "audio": self._audio, "assemble": self._assemble, "trim": self._trim,
+                       "extract_audio": self._extract_audio, "thumbnail": self._thumbnail}[task.kind]
             status = "completed" if handler(ctx) else "lost"
         except FFmpegCancelled:
             status = "cancelled"  # job was cancelled/failed; tasks were already closed by that action
@@ -205,6 +224,64 @@ class Worker:
             return svc.complete_task(db, self.r, ctx.task, self.id, output_path=asset.stored_path,
                                      output_bytes=asset.size_bytes, output_asset=asset,
                                      message=f"Completed in {elapsed:.1f}s on {self.id}; output verified")
+
+    def _finish_single(self, ctx: "TaskContext", partial: Path, name: str, content_type: str, info,
+                       elapsed: float, what: str) -> bool:
+        """Common tail for one-task jobs: atomic rename, output asset, fenced completion."""
+        if not self._still_owner(ctx):
+            return False
+        final = ctx.job_dir / name
+        partial.replace(final)
+        asset = output_asset(final, f"{ctx.job_dir_rel}/{name}", info)
+        asset.content_type = content_type
+        with SessionLocal() as db:
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=asset.stored_path,
+                                     output_bytes=asset.size_bytes, output_asset=asset,
+                                     message=f"{what} in {elapsed:.1f}s on {self.id}; output verified")
+
+    def _trim(self, ctx: "TaskContext") -> bool:
+        p: TrimParams = ctx.params
+        partial = ctx.partial("output", ".mp4", self.id)
+        cmd = ffmpeg.build_trim_cmd(ctx.src, partial, p.start_s, p.end_s, self.settings.ffmpeg_threads)
+        want = min(p.end_s, ctx.src_duration or p.end_s) - p.start_s
+        elapsed = self._run(ctx, cmd, duration=want)
+        info = verify_video(partial, want)
+        return self._finish_single(ctx, partial, "output.mp4", "video/mp4", info, elapsed,
+                                   f"Trimmed {p.start_s:g}–{p.end_s:g}s")
+
+    def _extract_audio(self, ctx: "TaskContext") -> bool:
+        p: AudioParams = ctx.params
+        partial = ctx.partial("output", f".{p.format}", self.id)
+        cmd = ffmpeg.build_extract_audio_cmd(ctx.src, partial, p.format, p.bitrate_k, self.settings.ffmpeg_threads)
+        elapsed = self._run(ctx, cmd, duration=ctx.src_duration)
+        try:
+            info = probe(partial)
+        except ProbeError as exc:
+            raise VerificationError(f"Audio output unreadable: {exc}") from exc
+        if not info.audio_codec or not info.duration_s:
+            raise VerificationError("Audio output has no audio stream")
+        if ctx.src_duration and abs(info.duration_s - ctx.src_duration) > max(1.0, 0.02 * ctx.src_duration):
+            raise VerificationError(f"Audio duration {info.duration_s:.2f}s differs from input {ctx.src_duration:.2f}s")
+        ctype = {"m4a": "audio/mp4", "mp3": "audio/mpeg"}[p.format]
+        return self._finish_single(ctx, partial, f"output.{p.format}", ctype, info, elapsed,
+                                   f"Extracted audio ({p.format}, {p.bitrate_k} kb/s)")
+
+    def _thumbnail(self, ctx: "TaskContext") -> bool:
+        p: ThumbnailParams = ctx.params
+        partial = ctx.partial("output", ".jpg", self.id)
+        cmd = ffmpeg.build_thumbnail_cmd(ctx.src, partial, p.at_s, p.width, self.settings.ffmpeg_threads)
+        elapsed = self._run(ctx, cmd)
+        if not partial.exists() or partial.stat().st_size == 0:
+            raise VerificationError("No thumbnail was produced (is the timestamp past the end?)")
+        try:
+            info = probe(partial)
+        except ProbeError as exc:
+            raise VerificationError(f"Thumbnail unreadable: {exc}") from exc
+        if not info.width or info.width > p.width:
+            raise VerificationError(f"Thumbnail width {info.width} is invalid for requested {p.width}")
+        info.duration_s = None  # a still image has no duration
+        return self._finish_single(ctx, partial, "output.jpg", "image/jpeg", info, elapsed,
+                                   f"Thumbnail at {p.at_s:g}s ({info.width}×{info.height})")
 
     def _segment(self, ctx: "TaskContext") -> bool:
         p = ctx.task.params
@@ -330,7 +407,7 @@ class Worker:
 
 class TaskContext:
     def __init__(self, task: Task, job_id: uuid.UUID, src: Path, src_duration: float | None, src_name: str,
-                 params: CompressParams, job_dir_rel: str):
+                 params, job_dir_rel: str):
         self.task, self.job_id, self.src, self.src_duration = task, job_id, src, src_duration
         self.src_name, self.params, self.job_dir_rel = src_name, params, job_dir_rel
         self.job_dir = storage.resolve(job_dir_rel)

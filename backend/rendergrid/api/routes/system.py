@@ -50,6 +50,11 @@ def probe_ollama() -> dict:
         return {"reachable": False, "model": settings.ollama_model, "error": exc.__class__.__name__}
 
 
+def _ai_latency(db: Session) -> dict:
+    from rendergrid.api.routes.ai import latency_stats  # local: keeps system routes importable without AI deps
+    return latency_stats(db)
+
+
 def _cluster_summary(r) -> dict:
     state = queue.cluster_state(r)
     if state is None:
@@ -111,7 +116,7 @@ def overview(db: Session = Depends(get_db)):
             "rendergrid_bytes": media_bytes,
             "rendergrid_files": media_count,
         },
-        "ai": probe_ollama(),
+        "ai": {**probe_ollama(), "latency": _ai_latency(db)},
         "recent_completions": [
             {
                 "job_id": str(c.id),

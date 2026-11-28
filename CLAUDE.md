@@ -37,7 +37,9 @@ backend/            FastAPI app + worker (one image: rendergrid/python:dev)
     services/       job lifecycle (claim/lease/reap/finish) and media ingest/delete
     media/          ffprobe + ffmpeg wrappers (progress, cancel, timeout)
     worker.py       claims tasks from the scheduler, heartbeat, reaper, drain → python -m rendergrid.worker
-    orchestration/  controller (autoscale, health, metrics), policy.py (pure decisions), docker_api.py
+    orchestration/  controller (autoscale, health, metrics, rolling updates), policy.py (pure decisions), docker_api.py
+    ai/             Ollama client (1 slot, audit), context (facts + untrusted data), copilot, diagnose, workflow_gen
+    services/workflows.py   workflow DAG schema, validator, request cross-check, estimator, runner
     models.py       SQLAlchemy models; migrations in backend/alembic/versions
   tests/            pytest — runs against real Postgres/Redis/FFmpeg in the api container
 frontend/           Next.js 16 (App Router), Tailwind 4, Recharts; all data pages are client components
@@ -91,6 +93,27 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
   Policy (autoscale, min, max ≤ 3) lives in `cluster_policy`; decisions in `cluster_events`.
 - Worker IDs are `<container short id>-<suffix>`; managed containers are `rendergrid-mw-*`, labelled
   `com.rendergrid.managed-by=controller`, with inherited compose labels blanked.
+- Rolling update: workers whose image differs from the controller's own are drained (idle first) and
+  replaced, so a rebuild reaches workers without manual steps. A heartbeat must be missing ≥ 20 s
+  across ticks before a kill; a long gap between controller ticks (host sleep) resets the timers.
+
+## Local AI (Phase 4): the model proposes, the backend validates, the user approves
+
+- Ollama on the macOS host (`qwen2.5:3b`, `num_ctx` 4096, one request at a time, keep-alive 5m). Every call
+  is recorded in `ai_interactions` (status, latency, model load time, tokens). gemma4 is disabled, qwen3.6
+  excluded; RenderGrid never downloads or deletes models.
+- Context = real data only (`ai/context.py`). Untrusted text (filenames, errors, logs, events) is cleaned
+  and wrapped in `<data>` blocks that the system prompts declare to be data, not instructions.
+- Output guards: JSON-schema `format` + Pydantic; numbers in answers checked against the facts
+  (`unverified_numbers`); wording that claims a change is flagged (`claims_action`); diagnosis evidence
+  checked against the data sent.
+- Actions: allowlisted types only, validated against live state, scoped to fields the user's words
+  asked for, stored as `ai_actions` (proposed) and executed only by `POST /ai/actions/{id}/approve`
+  (15 min TTL, single use, audited). The model never reaches Docker, the controller or the shell.
+- Workflows: ≤ 6 single-input steps (compress, trim, extract_audio, thumbnail; anything else is
+  `unsupported` with a reason). Validation covers references, cycles, params, media type/duration flow;
+  `cross_check` compares the plan with the request text. Steps run as ordinary jobs.
+- Everything AI-related returns 503 when Ollama is down; media processing is unaffected.
 
 ## Style
 

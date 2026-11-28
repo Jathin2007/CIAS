@@ -17,8 +17,9 @@ Rules
   and no scaling happened within `scale_down_cooldown`; then drain ONE idle
   worker (newest first). Busy workers are never chosen.
 * Health: a container that exited is removed (failure unless it was draining);
-  a running worker with no heartbeat after its start grace period is killed and
-  replaced; a draining worker that has not exited after `drain_timeout` while
+  a running worker past its start grace whose heartbeat the controller has seen
+  missing for `heartbeat_grace` seconds is killed and replaced (a single missed
+  observation, e.g. right after the Mac wakes from sleep, is not enough); a draining worker that has not exited after `drain_timeout` while
   idle is stopped.
 """
 
@@ -39,6 +40,8 @@ class WorkerView:
     drain_requested_at: datetime | None = None
     exit_code: int | None = None
     oom_killed: bool = False
+    missing_for: float = 0.0        # seconds the controller has observed no heartbeat (across ticks)
+    outdated: bool = False          # running an older image than the controller (code was rebuilt)
 
     @property
     def busy(self) -> bool:
@@ -65,6 +68,7 @@ class Timing:
     scale_down_delay: float = 30.0
     scale_down_cooldown: float = 30.0
     start_grace: float = 45.0
+    heartbeat_grace: float = 20.0   # a heartbeat must be missing this long before a kill
     drain_timeout: float = 120.0
     worker_memory: int = 1024 ** 3
     vm_memory_reserve: int = 1536 * 1024 ** 2
@@ -118,7 +122,7 @@ def decide(now: datetime, policy: Policy, workers: list[WorkerView], demand: int
     # 2. Health of running workers.
     healthy: list[WorkerView] = []
     for w in running:
-        if w.heartbeat is None and _age(now, w.created_at) > t.start_grace:
+        if w.heartbeat is None and _age(now, w.created_at) > t.start_grace and w.missing_for >= t.heartbeat_grace:
             actions.append(Action("kill", f"{w.name} has no heartbeat (started {int(_age(now, w.created_at))}s ago)",
                                   w.container_id, event="worker_unhealthy"))
             continue
@@ -128,6 +132,16 @@ def decide(now: datetime, policy: Policy, workers: list[WorkerView], demand: int
                                       event="worker_stopped"))
             continue
         healthy.append(w)
+
+    # 2b. Rolling update: after a rebuild, replace workers still running the old image.
+    #     Drain one idle outdated worker per tick; a busy one finishes its task first.
+    #     It still counts as active until it exits, so capacity never drops below desired.
+    outdated_idle = [w for w in healthy if w.outdated and not w.busy and w.heartbeat is not None]
+    if outdated_idle and not any(w.draining for w in running):
+        v = min(outdated_idle, key=lambda w: w.created_at)
+        actions.append(Action("drain", "running an older image; replacing it with the current build",
+                              v.container_id, v.heartbeat.get("id"), event="worker_outdated"))
+        healthy = [w for w in healthy if w is not v]
 
     # 3. Desired size.
     hi = max(1, min(policy.max_workers, HARD_MAX_WORKERS))

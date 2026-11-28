@@ -26,9 +26,14 @@ class Settings(BaseSettings):
     worker_heartbeat_ttl: int = 15
     reaper_interval_seconds: int = 5  # dispatcher/reaper tick (also releases retries after backoff)
 
-    # Local AI (probed for availability only in Phase 1).
+    # Local AI (native macOS Ollama). One request at a time on this 16 GB machine.
     ollama_url: str = "http://host.docker.internal:11434"
     ollama_model: str = "qwen2.5:3b"
+    ai_num_ctx: int = 4096
+    ai_timeout_seconds: float = 120.0
+    ai_keep_alive: str = "5m"          # Ollama unloads the model after this much idle time
+    ai_queue_wait_seconds: float = 20.0  # wait for the single AI slot before answering "busy"
+    ai_max_answer_tokens: int = 450
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 

@@ -71,6 +71,32 @@ def build_compress_cmd(src: Path, dest: Path, params: CompressParams, threads: i
     ]
 
 
+def build_trim_cmd(src: Path, dest: Path, start_s: float, end_s: float, threads: int) -> list[str]:
+    """Frame-accurate cut: input seek + duration, re-encoded (stream copy would snap to keyframes)."""
+    return [
+        *_base(threads), "-ss", f"{start_s:.3f}", "-i", str(src), "-t", f"{end_s - start_s:.3f}",
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", str(threads),
+        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", *PROGRESS_ARGS, str(dest),
+    ]
+
+
+def build_extract_audio_cmd(src: Path, dest: Path, fmt: str, bitrate_k: int, threads: int) -> list[str]:
+    codec = {"m4a": "aac", "mp3": "libmp3lame"}[fmt]
+    return [
+        *_base(threads), "-i", str(src), "-map", "0:a:0", "-vn", "-sn", "-dn",
+        "-c:a", codec, "-b:a", f"{int(bitrate_k)}k", *PROGRESS_ARGS, str(dest),
+    ]
+
+
+def build_thumbnail_cmd(src: Path, dest: Path, at_s: float, width: int, threads: int) -> list[str]:
+    w = int(width)
+    return [
+        *_base(threads), "-ss", f"{at_s:.3f}", "-i", str(src), "-map", "0:v:0", "-frames:v", "1",
+        "-vf", f"scale='min(iw,{w})':-2", "-q:v", "3", "-update", "1", str(dest),
+    ]
+
+
 def segment_seek_seconds(start_frame: int, rate: Fraction) -> str:
     """Seek target half a frame *before* the first wanted frame.
 

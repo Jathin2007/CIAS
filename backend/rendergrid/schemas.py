@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Preset = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"]
 
@@ -20,6 +20,46 @@ class CompressParams(BaseModel):
     audio_bitrate_k: Literal[64, 96, 128, 160] = 96
 
 
+class TrimParams(BaseModel):
+    """Cut [start_s, end_s) out of the input (re-encoded for frame accuracy)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_s: float = Field(0.0, ge=0, le=86400)
+    end_s: float = Field(gt=0, le=86400)
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.end_s - self.start_s < 0.5:
+            raise ValueError("end_s must be at least 0.5 s after start_s")
+        return self
+
+
+class AudioParams(BaseModel):
+    """Extract the audio track to a standalone file."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["m4a", "mp3"] = "m4a"
+    bitrate_k: Literal[64, 96, 128, 160, 192] = 128
+
+
+class ThumbnailParams(BaseModel):
+    """One JPEG frame at a point in time (never upscaled)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    at_s: float = Field(1.0, ge=0, le=86400)
+    width: Literal[320, 640, 1280] = 640
+
+
+JobType = Literal["compress", "trim", "extract_audio", "thumbnail"]
+PARAMS_BY_TYPE: dict[str, type[BaseModel]] = {
+    "compress": CompressParams, "trim": TrimParams, "extract_audio": AudioParams, "thumbnail": ThumbnailParams,
+}
+# What each job type consumes and produces (used by workflow validation too).
+OUTPUT_KIND = {"compress": "video", "trim": "video", "extract_audio": "audio", "thumbnail": "image"}
+
 Strategy = Literal["single", "segmented"]
 Mode = Literal["economy", "balanced", "turbo"]
 Priority = Literal["low", "normal", "high"]
@@ -28,15 +68,24 @@ Priority = Literal["low", "normal", "high"]
 class JobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["compress"] = "compress"
+    type: JobType = "compress"
     input_asset_id: uuid.UUID
-    params: CompressParams = CompressParams()
+    params: dict = Field(default_factory=dict, description="Validated against the schema for `type`")
     strategy: Strategy = "single"
     segment_seconds: int = Field(6, ge=2, le=60, description="Target segment length (segmented only)")
     mode: Mode = Field("balanced", description="economy: 1 task at a time · balanced: 2 · turbo: 3")
     priority: Priority = "normal"
     deadline_minutes: int | None = Field(None, ge=1, le=1440,
                                          description="Optional deadline; jobs are ordered earliest-deadline-first")
+
+
+    @model_validator(mode="after")
+    def _validate_params(self):
+        # Every job type has an allowlisted parameter schema; unknown keys are rejected.
+        self.params = PARAMS_BY_TYPE[self.type].model_validate(self.params).model_dump()
+        if self.strategy == "segmented" and self.type != "compress":
+            raise ValueError("only compress jobs can use the segmented strategy")
+        return self
 
 
 class PolicyIn(BaseModel):

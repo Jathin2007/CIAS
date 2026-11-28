@@ -1,14 +1,70 @@
 "use client";
 
-import { ArrowLeft, Download, Pause, Play, RotateCcw, Square } from "lucide-react";
+import { ArrowLeft, Pause, Play, RotateCcw, Sparkles, Square } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { SegmentMap, TaskTable, WorkerTimeline, shortWorker } from "@/components/task-views";
 import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section, StatusBadge } from "@/components/ui";
-import { api, contentUrl, PRIORITY_LABEL, type JobDetail, type Media } from "@/lib/api";
+import { MediaPreview } from "@/components/media-preview";
+import { ai, api, PRIORITY_LABEL, type Diagnosis, type JobDetail, type Media } from "@/lib/api";
 import { bytes, duration, elapsed, reduction, resolution, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
+
+const JOB_TITLE = { compress: "Compression", trim: "Trim", extract_audio: "Audio extraction", thumbnail: "Thumbnail" } as const;
+
+function DiagnosePanel({ jobId }: { jobId: string }) {
+  const [d, setD] = useState<Diagnosis | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      setD(await ai.diagnose(jobId));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Section
+      title="AI diagnosis"
+      note="The local model reads this job's record, tasks, events and FFmpeg log (as untrusted data) and explains what went wrong. Evidence it quotes is checked against the data it was given."
+      aside={
+        <Button variant="secondary" onClick={run} disabled={busy}>
+          <Sparkles size={13} aria-hidden /> {busy ? "Analysing…" : d ? "Analyse again" : "Diagnose with AI"}
+        </Button>
+      }
+    >
+      {err && <ErrorNote>{err}</ErrorNote>}
+      {d && (
+        <div className="border border-line bg-surface p-4 text-[13.5px]">
+          <p className="font-medium">{d.summary}</p>
+          <p className="mt-2">
+            <span className="text-muted">Likely cause: </span>
+            {d.likely_cause}
+          </p>
+          <ul className="mt-2 space-y-1">
+            {d.evidence.map((e, i) => (
+              <li key={i} className="font-mono text-[12px]">
+                <span className={e.found_in_data ? "text-sage" : "text-terracotta"}>{e.found_in_data ? "✓ in data" : "✗ not found in data"}</span> “{e.text}”
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2">
+            <span className="text-muted">Suggested fix: </span>
+            {d.suggested_fix}
+          </p>
+          <p className="mt-2 font-mono text-[11px] text-muted">
+            confidence {d.confidence} · retry {d.retry_recommended ? "recommended" : "not recommended"} · {d.model} · {(d.latency_ms / 1000).toFixed(1)} s
+          </p>
+        </div>
+      )}
+    </Section>
+  );
+}
 
 function Compare({ input, output }: { input: Media | null; output: Media | null }) {
   const rows: [string, (m: Media) => string][] = [
@@ -103,7 +159,7 @@ export default function JobDetailPage() {
       </div>
       <PageHeader
         index={`Job · ${id}`}
-        title={j ? `${segmented ? "Parallel compression" : "Compression"} ${shortId(j.id)}` : "Job"}
+        title={j ? `${segmented ? "Parallel compression" : JOB_TITLE[j.type]} ${shortId(j.id)}` : "Job"}
         lede={
           j?.input_asset ? (
             <>
@@ -149,8 +205,10 @@ export default function JobDetailPage() {
               <div className="mb-1.5 flex justify-between font-mono text-[11.5px] text-muted">
                 <span>
                   {j.strategy} · {j.mode} (≤{j.max_parallel} parallel) · {PRIORITY_LABEL[j.priority].toLowerCase()} priority
-                  {j.deadline_at ? ` · deadline ${time(j.deadline_at)}` : ""} · crf {j.params.crf} · {j.params.preset} · {j.params.max_height ? `≤${j.params.max_height}p` : "original size"} · aac{" "}
-                  {j.params.audio_bitrate_k}k
+                  {j.deadline_at ? ` · deadline ${time(j.deadline_at)}` : ""} ·{" "}
+                  {j.type === "compress"
+                    ? `crf ${j.params.crf} · ${j.params.preset} · ${j.params.max_height ? `≤${j.params.max_height}p` : "original size"} · aac ${j.params.audio_bitrate_k}k`
+                    : Object.entries(j.params as unknown as Record<string, unknown>).map(([k, v]) => `${k} ${v}`).join(" · ")}
                 </span>
                 <span className="tabular">{Math.round(j.progress * 100)}%</span>
               </div>
@@ -163,6 +221,7 @@ export default function JobDetailPage() {
               <span className="font-mono text-[12px]">{j.error}</span>
             </ErrorNote>
           )}
+          {(j.status === "failed" || j.status === "cancelled" || j.tasks.some((t) => t.attempts > 1)) && <DiagnosePanel jobId={j.id} />}
 
           {j.tasks.length > 0 && (
             <Section
@@ -190,18 +249,11 @@ export default function JobDetailPage() {
           <div className="grid gap-x-12 lg:grid-cols-[1.3fr_1fr]">
             <Section
               title="Output"
-              aside={
-                j.output_asset && (
-                  <a href={contentUrl(j.output_asset.id, true)} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-terracotta hover:underline">
-                    <Download size={13} aria-hidden /> Download MP4
-                  </a>
-                )
-              }
             >
               {j.output_asset ? (
                 <>
-                  <video key={j.output_asset.id} controls preload="metadata" className="aspect-video w-full bg-espresso" src={contentUrl(j.output_asset.id)} />
-                  <p className="mt-2 font-mono text-[11.5px] text-muted">
+                  <MediaPreview media={j.output_asset} />
+                  <p className="mt-1 font-mono text-[11.5px] text-muted">
                     {reduction(j.input_asset?.size_bytes, j.output_asset.size_bytes)} size vs input · sha256 {j.output_asset.sha256.slice(0, 16)}…
                   </p>
                 </>

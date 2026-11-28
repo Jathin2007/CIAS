@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 ACTIVE_JOB = ("queued", "running")
 OPEN_TASK = ("pending", "queued", "running")
 DEPENDENCY_KINDS = ("video_segment", "audio")
+FINAL_KINDS = ("transcode", "assemble", "trim", "extract_audio", "thumbnail")  # completing one completes the job
 
 
 PRIORITY_VALUE = {"low": 0, "normal": 1, "high": 2}
@@ -65,14 +66,19 @@ def backoff_seconds(attempts: int) -> int:
 def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsset, source: Path) -> Job:
     settings = get_settings()
     job = Job(type=payload.type, status="queued", strategy=payload.strategy,
-              params=payload.params.model_dump(), input_asset_id=asset.id,
+              params=payload.params, input_asset_id=asset.id,
               mode=payload.mode, priority=PRIORITY_VALUE[payload.priority],
               max_parallel=MODE_PARALLELISM[payload.mode],
               deadline_at=(now() + timedelta(minutes=payload.deadline_minutes)) if payload.deadline_minutes else None)
     db.add(job)
     db.flush()
 
-    if payload.strategy == "single":
+    check_input(payload.type, payload.params, asset)
+    if payload.type != "compress":
+        db.add(Task(job_id=job.id, kind=payload.type, seq=0, status="queued", weight=1.0,
+                    max_attempts=settings.job_max_attempts))
+        summary = {"trim": "trim", "extract_audio": "audio extraction", "thumbnail": "thumbnail"}[payload.type]
+    elif payload.strategy == "single":
         db.add(Task(job_id=job.id, kind="transcode", seq=0, status="queued", weight=1.0,
                     max_attempts=settings.job_max_attempts))
         summary = "single-pass transcode on one worker"
@@ -123,6 +129,19 @@ def claimable_count(db: Session, job_id: uuid.UUID | None = None) -> int:
     if job_id is not None:
         stmt = stmt.where(Task.job_id == job_id)
     return int(db.scalar(stmt) or 0)
+
+
+def check_input(job_type: str, params: dict, asset: MediaAsset) -> None:
+    """Reject jobs that cannot work on this input, before anything is queued."""
+    if not asset.video_codec or (asset.content_type or "").startswith(("audio/", "image/")):
+        raise JobRejected(f"{job_type} needs a video input; this file has no video stream")
+    dur = asset.duration_s or 0
+    if job_type == "trim" and dur and params["start_s"] >= dur:
+        raise JobRejected(f"Trim start {params['start_s']:g}s is beyond the input's {dur:.1f}s duration")
+    if job_type == "thumbnail" and dur and params["at_s"] >= dur:
+        raise JobRejected(f"Thumbnail time {params['at_s']:g}s is beyond the input's {dur:.1f}s duration")
+    if job_type == "extract_audio" and not asset.audio_codec:
+        raise JobRejected("This video has no audio track to extract")
 
 
 def dispatch_ready(db: Session, r: redis.Redis, job_id: uuid.UUID | None = None) -> int:
@@ -283,7 +302,7 @@ def complete_task(db: Session, r: redis.Redis, task: Task, worker_id: str, *, ou
     if not res.rowcount:
         db.rollback()
         return False
-    if task.kind in ("transcode", "assemble"):
+    if task.kind in FINAL_KINDS:
         done = db.execute(update(Job).where(Job.id == task.job_id, Job.status.in_(("running", "paused")))
                           .values(status="completed", finished_at=now(),
                                   output_asset_id=output_asset.id if output_asset else None))
@@ -295,7 +314,17 @@ def complete_task(db: Session, r: redis.Redis, task: Task, worker_id: str, *, ou
     db.commit()
     if task.kind in DEPENDENCY_KINDS:
         _promote_assemble(db, r, task.job_id)
+    elif task.kind in FINAL_KINDS:
+        _advance_workflow(db, r, task.job_id)
     return True
+
+
+def _advance_workflow(db: Session, r: redis.Redis, job_id: uuid.UUID) -> None:
+    """If this job belongs to a workflow, start the steps that were waiting for it."""
+    run_id = db.scalar(select(Job.workflow_run_id).where(Job.id == job_id))
+    if run_id:
+        from rendergrid.services import workflows  # local import: workflows depends on this module
+        workflows.advance(db, r, run_id)
 
 
 def fail_task(db: Session, task: Task, worker_id: str, error: str, *, retryable: bool) -> str | None:
@@ -415,6 +444,8 @@ def reap(db: Session, r: redis.Redis) -> dict:
         if _promote_assemble(db, r, job_id):
             promoted.append(str(job_id))
     claimable = dispatch_ready(db, r)
+    from rendergrid.services import workflows  # safety net: failures, cancellations, missed hooks
+    workflows.advance_all(db, r)
     return {"requeued": requeued, "dead": dead, "assembly_queued": promoted, "claimable": claimable}
 
 

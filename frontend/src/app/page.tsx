@@ -91,7 +91,9 @@ export default function CommandCenter() {
           }
           detail={
             data?.ai.reachable
-              ? `${data.ai.model}${data.ai.model_installed ? "" : " (missing)"} · ${data.ai.latency_ms} ms`
+              ? `${data.ai.model}${data.ai.model_installed ? "" : " (missing)"} · ${
+                  data.ai.latency?.by_kind.chat?.median_ms ? `chat median ${(data.ai.latency.by_kind.chat.median_ms / 1000).toFixed(1)} s` : `probe ${data.ai.latency_ms} ms`
+                }`
               : data?.ai.model
           }
         />

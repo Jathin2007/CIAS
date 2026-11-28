@@ -1,9 +1,11 @@
 "use client";
 
-import { Download, Trash2, Upload } from "lucide-react";
+import { Trash2, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { CompressForm } from "@/components/compress-form";
+import { MediaPreview } from "@/components/media-preview";
+import { OperationsForm } from "@/components/operations-form";
 import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section, Specs, StatusBadge } from "@/components/ui";
 import { api, contentUrl, type Media, uploadMedia } from "@/lib/api";
 import { bytes, dateTime, duration, elapsed, reduction, resolution, shortId } from "@/lib/format";
@@ -135,6 +137,9 @@ function AssetPanel({ asset, onDeleted }: { asset: Media; onDeleted: () => void 
         <div>
           <div className="eyebrow mb-2">Compress</div>
           <CompressForm asset={asset} onCreated={jobs.refresh} />
+          <div className="mt-6">
+            <OperationsForm asset={asset} onCreated={jobs.refresh} />
+          </div>
         </div>
       </div>
 
@@ -182,23 +187,10 @@ function AssetPanel({ asset, onDeleted }: { asset: Media; onDeleted: () => void 
 
       {latestDone?.output_asset && (
         <div>
-          <div className="mb-2 flex items-baseline justify-between">
-            <div className="eyebrow">Latest output · job {shortId(latestDone.id)}</div>
-            <a href={contentUrl(latestDone.output_asset.id, true)} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-terracotta hover:underline">
-              <Download size={13} aria-hidden /> Download MP4
-            </a>
+          <div className="eyebrow mb-2">
+            Latest output · {latestDone.type.replace("_", " ")} job {shortId(latestDone.id)} · {reduction(asset.size_bytes, latestDone.output_asset.size_bytes)} vs source
           </div>
-          <video
-            key={latestDone.output_asset.id}
-            controls
-            preload="metadata"
-            className="aspect-video w-full max-w-3xl bg-espresso"
-            src={contentUrl(latestDone.output_asset.id)}
-          />
-          <p className="mt-2 font-mono text-[11.5px] text-muted">
-            {resolution(latestDone.output_asset.width, latestDone.output_asset.height)} · {bytes(latestDone.output_asset.size_bytes)} ·{" "}
-            {duration(latestDone.output_asset.duration_s)} · {reduction(asset.size_bytes, latestDone.output_asset.size_bytes)} vs source
-          </p>
+          <MediaPreview media={latestDone.output_asset} className="max-w-3xl" />
         </div>
       )}
     </div>

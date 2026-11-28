@@ -21,12 +21,7 @@ router = APIRouter(tags=["cluster"])
 
 
 def _policy(db: Session) -> ClusterPolicy:
-    p = db.get(ClusterPolicy, 1)
-    if p is None:
-        p = ClusterPolicy(id=1, autoscale=True, min_workers=1, max_workers=3)
-        db.add(p)
-        db.commit()
-    return p
+    return scheduling.get_policy(db)
 
 
 @router.get("/cluster")

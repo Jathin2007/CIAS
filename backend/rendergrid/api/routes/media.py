@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -60,7 +61,7 @@ def media_content(asset_id: uuid.UUID, download: bool = False, db: Session = Dep
     if not path.is_file():
         raise HTTPException(410, "File is missing from storage")
     if asset.kind == "output":
-        filename = f"rendergrid-{asset.id.hex[:8]}.mp4"
+        filename = f"rendergrid-{asset.id.hex[:8]}{Path(asset.stored_path).suffix}"
     else:
         filename = asset.original_filename
     return FileResponse(

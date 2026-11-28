@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from rendergrid.models import Job, Task
+from rendergrid.models import ClusterPolicy, Job, Task
 from rendergrid.services.jobs import now
 
 ASSEMBLY_ALLOWANCE_S = 5.0
@@ -98,3 +98,13 @@ def escalate_at_risk(db: Session) -> list[tuple[uuid.UUID, int, int]]:
             changed.append((job.id, old, 3))
     db.commit()
     return changed
+
+
+def get_policy(db: Session) -> ClusterPolicy:
+    """The single policy row, created with defaults if missing."""
+    p = db.get(ClusterPolicy, 1)
+    if p is None:
+        p = ClusterPolicy(id=1, autoscale=True, min_workers=1, max_workers=3)
+        db.add(p)
+        db.commit()
+    return p

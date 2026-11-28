@@ -97,7 +97,9 @@ def test_drained_worker_exit_is_not_a_failure():
 def test_worker_without_heartbeat_is_killed_after_grace_only():
     young = decide(T0, Policy(), [w(1, hb=False, age=10)], demand=1, res=PLENTY, mem=Memory())
     assert "kill" not in kinds(young)
-    old = decide(T0, Policy(), [w(1, hb=False, age=60)], demand=1, res=PLENTY, mem=Memory())
+    blip = decide(T0, Policy(), [w(1, hb=False, age=60, missing_for=5)], demand=1, res=PLENTY, mem=Memory())
+    assert "kill" not in kinds(blip)  # e.g. just after the Mac wakes: one missed observation is not enough
+    old = decide(T0, Policy(), [w(1, hb=False, age=60, missing_for=25)], demand=1, res=PLENTY, mem=Memory())
     assert kinds(old)[0] == "kill" and old.actions[0].event == "worker_unhealthy"
     assert "create" in kinds(old)  # replaced immediately (below minimum)
 
@@ -106,3 +108,14 @@ def test_stuck_drain_is_stopped_after_timeout():
     d = decide(T0, Policy(), [w(1), w(2, draining=True, drain_age=200)], demand=1, res=PLENTY,
                mem=Memory(), t=Timing(drain_timeout=120))
     assert "stop" in kinds(d)
+
+
+def test_rolling_update_drains_one_idle_outdated_worker_at_a_time():
+    workers = [w(1, age=300, outdated=True), w(2, age=200, outdated=True, busy=True), w(3, age=100)]
+    d = decide(T0, Policy(), workers, demand=3, res=PLENTY, mem=Memory())
+    drains = [a for a in d.actions if a.kind == "drain"]
+    assert len(drains) == 1 and drains[0].worker_id == "w1" and drains[0].event == "worker_outdated"
+    # the busy outdated worker is left alone; while a drain is in progress, no second one starts
+    d2 = decide(T0, Policy(), [w(1, draining=True, drain_age=5, outdated=True), *workers[1:]], demand=3,
+                res=PLENTY, mem=Memory())
+    assert not [a for a in d2.actions if a.kind == "drain"]

@@ -1,6 +1,6 @@
 # RenderGrid AI — Architecture
 
-Status: Phases 1–3 implemented. Later phases are described as plans and labelled as such.
+Status: Phases 1–4 implemented. Later phases are described as plans and labelled as such.
 
 ## 1. Context and constraints
 
@@ -230,6 +230,20 @@ segments. With no history, nothing is estimated and nothing is escalated.
 **Limitation.** Priority is strict, so a steady stream of high-priority work can starve
 low-priority jobs. Aging is not implemented.
 
+### ADR-10: The language model proposes; the backend validates; the user approves (Phase 4)
+
+A 3-billion-parameter local model is useful but unreliable. Live testing showed it inventing a CPU
+figure, claiming to have changed a setting it cannot change, adding a policy change nobody asked
+for, and mapping "720p" to a thumbnail. The design therefore never trusts its output:
+
+| Layer | Mechanism |
+|---|---|
+| Input | Only facts from Postgres/Redis/the controller. Untrusted text is cleaned and placed inside `<data>` blocks declared to be data. Prompts and history are bounded for a 4096-token context. |
+| Shape | Structured calls use Ollama's JSON-schema `format`, then strict Pydantic models. Malformed output → 502, recorded. |
+| Meaning | Numbers in answers are checked against the facts; claims of having acted are flagged; diagnosis evidence is checked against the data sent; workflow plans are cross-checked against the request text. |
+| Authority | Actions are an allowlist (worker policy, retry/cancel/pause/resume a job), validated against live state, limited to fields the user's words named, single-use and time-limited, executed only on approval, and audited. The model has no path to Docker, the controller, files or a shell. |
+| Availability | One request at a time; 429 when busy, 503 when Ollama is down. Nothing else depends on it. |
+
 ## 4. Data model
 
 - `media_assets`: id, kind (`upload` | `output`), display name, stored_path (relative, unique),
@@ -264,6 +278,5 @@ not a claim about multi-machine scaling.
 
 | Phase | Architectural change |
 |---|---|
-| 4 | Ollama client with one concurrent request, a 4096-token context, a timeout and keep-alive. Context builders pass structured, size-bounded facts from the DB. LLM output must validate against strict schemas (workflow DAG) before any user-approved execution. |
 | 5 | Visual DAG builder (React Flow), Chaos Lab (stops only labelled test workers, with user confirmation), Benchmark Lab (stored, timestamped runs with CSV and HTML export), cost model with user-entered prices (always labelled hypothetical), authentication and RBAC, and audit log. |
 | 6 | Optional local Whisper transcription and transcript-grounded Q&A, one heavy AI task at a time. |

@@ -31,7 +31,10 @@ HARD_MAX_WORKERS = 3  # never exceeded, whatever the policy says
 # pending: waiting on dependencies · queued: claimable (once available_at passes)
 # dead: exhausted retries or failed deterministically (dead-letter)
 TASK_STATUSES = ("pending", "queued", "running", "completed", "dead", "cancelled")
-TASK_KINDS = ("transcode", "video_segment", "audio", "assemble")
+TASK_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail")
+JOB_TYPES = ("compress", "trim", "extract_audio", "thumbnail")
+WORKFLOW_STATUSES = ("running", "completed", "failed", "cancelled")
+STEP_STATUSES = ("waiting", "running", "completed", "failed", "cancelled")
 
 ASSET_KINDS = ("upload", "output")
 
@@ -70,6 +73,7 @@ class Job(Base):
         CheckConstraint(f"status IN {JOB_STATUSES}", name="ck_job_status"),
         CheckConstraint(f"strategy IN {JOB_STRATEGIES}", name="ck_job_strategy"),
         CheckConstraint(f"mode IN {JOB_MODES}", name="ck_job_mode"),
+        CheckConstraint(f"type IN {JOB_TYPES}", name="ck_job_type"),
         CheckConstraint("priority BETWEEN 0 AND 2", name="ck_job_priority"),
         CheckConstraint("max_parallel BETWEEN 1 AND 3", name="ck_job_max_parallel"),
     )
@@ -97,6 +101,8 @@ class Job(Base):
 
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text)
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -213,3 +219,83 @@ class MetricSample(Base):
     mem_bytes: Mapped[int | None] = mapped_column(BigInteger)
     mem_limit: Mapped[int | None] = mapped_column(BigInteger)
     data: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class WorkflowRun(Base):
+    """An approved, validated DAG of media operations, executed as chained jobs."""
+
+    __tablename__ = "workflow_runs"
+    __table_args__ = (CheckConstraint(f"status IN {WORKFLOW_STATUSES}", name="ck_workflow_status"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120))
+    origin: Mapped[str] = mapped_column(String(16))          # ai | manual
+    prompt: Mapped[str | None] = mapped_column(Text)
+    dag: Mapped[dict] = mapped_column(JSONB)
+    estimate: Mapped[dict] = mapped_column(JSONB, default=dict)
+    input_asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("media_assets.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    steps: Mapped[list["WorkflowStep"]] = relationship(
+        back_populates="run", order_by="WorkflowStep.id", cascade="all, delete-orphan", passive_deletes=True)
+
+
+class WorkflowStep(Base):
+    __tablename__ = "workflow_steps"
+    __table_args__ = (
+        CheckConstraint(f"status IN {STEP_STATUSES}", name="ck_step_status"),
+        UniqueConstraint("run_id", "step_id", name="uq_step_run_step"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True)
+    step_id: Mapped[str] = mapped_column(String(32))
+    op: Mapped[str] = mapped_column(String(32))
+    input_ref: Mapped[str] = mapped_column(String(32))      # "source" or another step_id
+    params: Mapped[dict] = mapped_column(JSONB, default=dict)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(16), default="waiting")
+
+    run: Mapped[WorkflowRun] = relationship(back_populates="steps")
+    job: Mapped["Job | None"] = relationship(foreign_keys=[job_id])
+
+
+class AIInteraction(Base):
+    """Audit + latency record of every language-model call (including failures)."""
+
+    __tablename__ = "ai_interactions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)   # chat | actions | diagnose | workflow
+    model: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))             # ok | invalid | error | unavailable | busy
+    latency_ms: Mapped[float | None] = mapped_column(Float)
+    load_ms: Mapped[float | None] = mapped_column(Float)
+    prompt_chars: Mapped[int] = mapped_column(Integer, default=0)
+    response_chars: Mapped[int] = mapped_column(Integer, default=0)
+    eval_count: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(Text)
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class AIAction(Base):
+    """An infrastructure change proposed by the model. Never executed without approval."""
+
+    __tablename__ = "ai_actions"
+    __table_args__ = (CheckConstraint("status IN ('proposed', 'executed', 'rejected', 'failed')",
+                                      name="ck_ai_action_status"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    interaction_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ai_interactions.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    type: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="proposed", index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[str | None] = mapped_column(Text)

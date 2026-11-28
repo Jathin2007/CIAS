@@ -123,6 +123,12 @@ class DockerAPI:
         self._check_id(cid)
         return self._get(f"/containers/{cid}/json")
 
+    def inspect_self(self, hostname: str) -> dict:
+        """The controller's own container (hostname = short container id)."""
+        if not re.fullmatch(r"[a-f0-9]{12}", hostname):
+            raise ValueError("hostname is not a container id")
+        return self._get(f"/containers/{hostname}/json")
+
     def stats(self, cid: str) -> dict:
         self._check_id(cid)
         return self._get(f"/containers/{cid}/stats", stream="false", **{"one-shot": "true"})

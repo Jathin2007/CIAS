@@ -89,25 +89,37 @@ def ingest_upload(db: Session, stream: BinaryIO, filename: str | None) -> MediaA
     return asset
 
 
+def _downstream_jobs(db: Session, asset: MediaAsset) -> list[Job]:
+    """Jobs that consume this asset, plus jobs consuming their outputs, recursively
+    (workflows chain one job's output into the next job's input)."""
+    found: list[Job] = []
+    frontier = [asset.id]
+    while frontier:
+        batch = list(db.scalars(select(Job).where(Job.input_asset_id.in_(frontier))))
+        found += batch
+        frontier = [j.output_asset_id for j in batch if j.output_asset_id]
+    return found
+
+
 def delete_asset(db: Session, asset: MediaAsset) -> None:
-    """Delete an asset and its files. Deleting an upload also removes the jobs
-    derived from it and their outputs. Refuses while any such job is active."""
-    jobs = []
-    if asset.kind == "upload":
-        jobs = list(db.scalars(select(Job).where(Job.input_asset_id == asset.id)))
-        if any(j.status in ("queued", "running", "paused") for j in jobs):
-            raise MediaInUse("A queued, running or paused job uses this file. Cancel it first.")
-    else:
+    """Delete an asset and its files, together with every job derived from it (directly
+    or through a chain of outputs) and their outputs. Refuses while any such job is active."""
+    jobs = _downstream_jobs(db, asset)
+    if any(j.status in ("queued", "running", "paused") for j in jobs):
+        raise MediaInUse("A queued, running or paused job uses this file. Cancel it first.")
+    if asset.kind == "output":
         owner = db.scalar(select(Job).where(Job.output_asset_id == asset.id))
         if owner is not None:
             owner.output_asset_id = None
 
     dirs = [str(PurePath(asset.stored_path).parent)]
-    for job in jobs:
+    for job in reversed(jobs):  # most downstream first
         dirs.append(storage.job_dir_rel(str(job.id)))
-        if job.output_asset is not None:
-            db.delete(job.output_asset)
+        out = job.output_asset
         db.delete(job)
+        if out is not None:
+            db.delete(out)
+        db.flush()
     db.delete(asset)
     db.commit()
     for d in dirs:

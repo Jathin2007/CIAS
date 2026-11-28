@@ -62,10 +62,16 @@
 - [ ] Priority aging (strict priority can starve low-priority jobs)
 
 ## Phase 4 — AI integration
-- [ ] Ollama client (1 concurrent, 4096 ctx, timeout, keep-alive), availability fallback
-- [ ] Copilot with structured context from real data; explicit "unknown" when data is missing
-- [ ] Natural-language → validated workflow DAG (schema, dependency and cycle checks, estimate, approval)
-- [ ] Error diagnosis from job events and FFmpeg logs (logs treated as untrusted data)
+- [x] Ollama client: 1 concurrent request, 4096 ctx, timeout, keep-alive, audit of every call; 503 when offline
+- [x] Model catalogue: qwen2.5:3b enabled, gemma4 disabled, qwen3.6 excluded; unload; never download/delete
+- [x] Copilot: streamed answers grounded in real data; untrusted text isolated; invented figures and claimed actions flagged
+- [x] Proposed actions (policy, retry/cancel/pause/resume): schema + live-state validation, request-scoped fields, approval, audit
+- [x] Media operations for workflows: trim, extract audio (m4a/mp3), thumbnail, chained on outputs
+- [x] Natural-language → workflow DAG: schema, references, cycles, type/duration flow, params, request cross-check, estimate, approval, execution
+- [x] Job diagnosis with schema validation and evidence verification
+- [x] UI: AI Copilot, Workflows, diagnosis panel, manual operations, typed output previews
+- [x] Found and fixed live: stale worker images (rolling update), false heartbeat kills after host sleep
+- [x] 98 tests (fake Ollama for AI paths); live runs with qwen2.5:3b
 
 ## Phase 5 — Advanced platform
 - [ ] Workflow Builder (React Flow) · Chaos Lab · Benchmark Lab (CSV/HTML export)

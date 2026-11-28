@@ -72,7 +72,7 @@ export type TaskCounts = Record<TaskStatus | "total", number>;
 
 export interface Job {
   id: string;
-  type: string;
+  type: "compress" | "trim" | "extract_audio" | "thumbnail";
   status: JobStatus;
   strategy: Strategy;
   segment_seconds: number | null;
@@ -127,7 +127,14 @@ export interface Overview {
     rendergrid_bytes: { upload: number; output: number };
     rendergrid_files: { upload: number; output: number };
   };
-  ai: { reachable: boolean; latency_ms?: number; model: string; model_installed?: boolean; error?: string };
+  ai: {
+    reachable: boolean;
+    latency_ms?: number;
+    model: string;
+    model_installed?: boolean;
+    error?: string;
+    latency?: AIStatus["latency"];
+  };
   recent_completions: {
     job_id: string;
     finished_at: string;
@@ -345,3 +352,223 @@ export function uploadMedia(file: File, onProgress: (fraction: number) => void):
     xhr.send(form);
   });
 }
+
+// ---- Phase 4: media operations, workflows, local AI --------------------------------------------
+
+export type JobType = "compress" | "trim" | "extract_audio" | "thumbnail";
+
+export const createOperation = (input_asset_id: string, type: Exclude<JobType, "compress">, params: Record<string, unknown>) =>
+  request<Job>("/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type, input_asset_id, params }),
+  });
+
+export interface WorkflowStepIn {
+  id: string;
+  op: JobType | "unsupported";
+  input: string;
+  params: Record<string, unknown>;
+  note?: string;
+  requested?: string;
+}
+
+export interface WorkflowIn {
+  name: string;
+  mode: Mode;
+  steps: WorkflowStepIn[];
+}
+
+export interface Issue {
+  step: string | null;
+  message: string;
+}
+
+export interface WorkflowPlan {
+  workflow: WorkflowIn | null;
+  validation: {
+    valid: boolean;
+    errors: Issue[];
+    warnings: Issue[];
+    order?: string[];
+    outputs?: Record<string, { kind: "video" | "audio" | "image"; duration_s: number | null; height: number | null; has_audio: boolean }>;
+  };
+  estimate: {
+    mode: Mode;
+    max_parallel: number;
+    steps: { step: string; op: string; seconds: number | null }[];
+    total_seconds: number | null;
+    basis: string;
+    note: string;
+  } | null;
+  interaction_id?: string;
+  latency_ms?: number;
+  model?: string;
+}
+
+export interface WorkflowRunStep {
+  step_id: string;
+  op: JobType;
+  input: string;
+  params: Record<string, unknown>;
+  status: "waiting" | "running" | "completed" | "failed" | "cancelled";
+  job_id: string | null;
+  job_status: JobStatus | null;
+  progress: number;
+  error: string | null;
+  output: Media | null;
+}
+
+export interface WorkflowRun {
+  id: string;
+  name: string;
+  origin: "ai" | "manual";
+  prompt: string | null;
+  status: "running" | "completed" | "failed" | "cancelled";
+  error: string | null;
+  dag: WorkflowIn;
+  estimate: WorkflowPlan["estimate"];
+  input_asset_id: string;
+  created_at: string;
+  finished_at: string | null;
+  steps: WorkflowRunStep[];
+  progress: number;
+  steps_done: number;
+}
+
+export interface AIStatus {
+  reachable: boolean;
+  model: string;
+  model_installed: boolean;
+  model_loaded: boolean;
+  num_ctx: number;
+  keep_alive: string;
+  max_concurrent: number;
+  latency: {
+    window_hours: number;
+    by_kind: Record<string, { calls: number; median_ms: number | null; max_ms: number | null }>;
+    not_ok: Record<string, number>;
+    last: { kind: string; latency_ms: number; ts: string } | null;
+  };
+}
+
+export interface AIModel {
+  name: string;
+  size_bytes: number | null;
+  family: string | null;
+  parameters: string | null;
+  quantization: string | null;
+  status: "enabled" | "disabled" | "excluded" | "not approved";
+  note: string;
+  active: boolean;
+  loaded: boolean;
+  loaded_bytes: number | null;
+  expires_at: string | null;
+}
+
+export interface ProposedAction {
+  id: string;
+  type: string;
+  summary: string;
+  reason: string;
+  status?: string;
+  result?: string | null;
+}
+
+export interface Diagnosis {
+  summary: string;
+  likely_cause: string;
+  evidence: { text: string; found_in_data: boolean }[];
+  suggested_fix: string;
+  retry_recommended: boolean;
+  confidence: "low" | "medium" | "high";
+  latency_ms: number;
+  model: string;
+}
+
+export type ChatEvent =
+  | { type: "token"; text: string }
+  | { type: "actions"; actions: ProposedAction[]; rejected: { raw: unknown; why: string }[]; error?: string }
+  | {
+      type: "done";
+      interaction_id: string | null;
+      latency_ms: number | null;
+      load_ms: number | null;
+      eval_count: number | null;
+      context_bytes: number;
+      unverified_numbers: string[];
+      claims_action: boolean;
+    }
+  | { type: "error"; status?: string; message: string };
+
+export const ai = {
+  status: () => request<AIStatus>("/ai/status"),
+  models: () => request<{ reachable: boolean; active_model: string; models: AIModel[] }>("/ai/models"),
+  unload: (model: string) =>
+    request<{ unloaded: string }>("/ai/models/unload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    }),
+  context: () => request<Record<string, unknown>>("/ai/context"),
+  approve: (id: string) => request<ProposedAction>(`/ai/actions/${id}/approve`, { method: "POST" }),
+  reject: (id: string) => request<ProposedAction>(`/ai/actions/${id}/reject`, { method: "POST" }),
+  diagnose: (jobId: string) => request<Diagnosis>(`/ai/diagnose/jobs/${jobId}`, { method: "POST" }),
+  draftWorkflow: (prompt: string, input_asset_id: string) =>
+    request<WorkflowPlan>("/ai/workflows/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, input_asset_id }),
+    }),
+  /** Stream the Copilot's answer (NDJSON over fetch). */
+  async chat(question: string, history: { role: string; content: string }[], onEvent: (e: ChatEvent) => void, signal?: AbortSignal) {
+    let res: Response;
+    try {
+      res = await fetch(`${V1}/ai/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, history }),
+        signal,
+      });
+    } catch {
+      onEvent({ type: "error", message: `Cannot reach the RenderGrid API at ${API_URL}` });
+      return;
+    }
+    if (!res.ok || !res.body) {
+      onEvent({ type: "error", message: `Copilot request failed (${res.status})` });
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) onEvent(JSON.parse(line) as ChatEvent);
+      }
+    }
+  },
+};
+
+export const workflows = {
+  validate: (workflow: WorkflowIn, input_asset_id: string, prompt?: string) =>
+    request<WorkflowPlan>("/workflows/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow, input_asset_id, prompt }),
+    }),
+  run: (workflow: WorkflowIn, input_asset_id: string, origin: "ai" | "manual", prompt?: string) =>
+    request<WorkflowRun>("/workflows", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow, input_asset_id, origin, prompt }),
+    }),
+  list: () => request<{ id: string; name: string; origin: string; status: string; created_at: string; steps: number; steps_done: number }[]>("/workflows"),
+  get: (id: string) => request<WorkflowRun>(`/workflows/${id}`),
+  cancel: (id: string) => request<WorkflowRun>(`/workflows/${id}/cancel`, { method: "POST" }),
+};
