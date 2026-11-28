@@ -176,6 +176,14 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
   compose services, volumes, networks or non-RenderGrid containers.
 - Keep lab inputs ≤ 120 s; a benchmark is at most 12 trials.
 
+## Settings, costs, reports (Phase 5)
+
+- `app_settings` keys each have a Pydantic schema in `services/settings.py`; never store secrets there.
+  The runtime view (`GET /settings/runtime`) is an explicit allowlist — never add URLs, tokens, ARNs, bucket names.
+- Never ship or hardcode prices. Costs are measured usage × the user's prices, labelled hypothetical; a line
+  without a price has no money figure. Reports only count, sum or take percentiles of recorded rows.
+- Query periods are validated ints (1/7/30): this FastAPI version does not coerce query strings to Literal ints.
+
 ## Style
 
 Python: typed, small modules, no global mutable state beyond the Redis client. Frontend: palette

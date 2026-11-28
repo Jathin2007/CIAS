@@ -429,5 +429,5 @@ not a claim about multi-machine scaling.
 
 | Phase | Architectural change |
 |---|---|
-| 5 | Visual DAG builder (React Flow), cost model with user-entered prices (always labelled hypothetical). Done: authentication, RBAC and audit (ADR-13); Benchmark and Chaos Labs (ADR-14). |
+| 5 | Done: authentication, RBAC and audit (ADR-13); Benchmark and Chaos Labs (ADR-14); visual workflow builder, settings, hypothetical cost estimator and reports. |
 | 6 | Optional local Whisper transcription and transcript-grounded Q&A, one heavy AI task at a time. |

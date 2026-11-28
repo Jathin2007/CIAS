@@ -892,3 +892,82 @@ export const labApi = {
   startChaos: (body: { kind: ChaosKind; confirm: boolean; input_asset_id?: string }) => request<ChaosExperimentRow>("/chaos", json(body)),
   cancelChaos: (id: string) => request<ChaosExperimentRow>(`/chaos/${id}/cancel`, { method: "POST" }),
 };
+
+// ---- Phase 5: settings, costs, reports ------------------------------------------------------------
+
+export interface CostModel {
+  currency: string;
+  s3_per_gb_month: number | null;
+  sqs_per_million: number | null;
+  sqs_free_per_month: number | null;
+  cloud_vcpu_hour: number | null;
+  electricity_per_kwh: number | null;
+  watts_per_busy_worker: number | null;
+  source_note: string;
+}
+
+export interface CostLine {
+  item: string;
+  quantity: number | null;
+  unit: string;
+  price: number | null;
+  price_unit: string;
+  cost: number | null;
+  basis: string;
+}
+
+export interface CostEstimate {
+  hypothetical: true;
+  currency: string;
+  model: CostModel;
+  usage: {
+    window_days: number;
+    busy_worker_seconds: number;
+    tasks: number;
+    jobs_completed: number;
+    s3_stored_bytes: number;
+    sqs_requests: number;
+    sqs_days_counted: number;
+    worker_cpus: number;
+    storage_mode: string;
+    queue_mode: string;
+  };
+  lines: CostLine[];
+  monthly_total: number | null;
+  priced_lines: number;
+  note: string;
+}
+
+export type RuntimeSettings = Record<string, unknown> & { version: string; where_to_change: string };
+
+export interface ActivityReport {
+  period: { days: number; from: string; to: string };
+  generated: { app_version: string; storage_mode: string; queue_mode: string };
+  jobs: {
+    created: number;
+    by_status: Record<string, number>;
+    by_type: Record<string, number>;
+    compress_by_strategy: { strategy: string; jobs: number; median_wall_s: number | null; p90_wall_s: number | null }[];
+    bytes_in: number;
+    bytes_out: number;
+    compressed_jobs: number;
+    median_reduction: number | null;
+  };
+  reliability: Record<string, number>;
+  cluster: Record<string, number | null>;
+  ai: { kind: string; status: string; calls: number; median_ms: number | null }[];
+  storage: { by_sync_status: Record<string, number> };
+  security: { by_outcome: Record<string, number>; logins: Record<string, number> };
+  benchmarks: { name: string; id: string; finished_at: string | null; summary: BenchSummaryRow[] }[];
+  chaos: { kind: string; status: string; verdict: string | null; detected_s: number | null; task_restarted_s: number | null; job_finished_s: number | null; frames_ok: boolean | null; at: string }[];
+  costs: CostEstimate;
+}
+
+export const governance = {
+  costModel: () => request<CostModel>("/settings/cost-model"),
+  saveCostModel: (m: CostModel) => request<CostModel>("/settings/cost-model", { ...json(m), method: "PUT" }),
+  runtime: () => request<RuntimeSettings>("/settings/runtime"),
+  costs: (days: 1 | 7 | 30) => request<CostEstimate>(`/costs?days=${days}`),
+  report: (days: 1 | 7 | 30) => request<ActivityReport>(`/reports/summary?days=${days}`),
+  reportUrl: (days: 1 | 7 | 30) => `${V1}/reports/export.html?days=${days}`,
+};

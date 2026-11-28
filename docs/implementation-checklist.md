@@ -130,9 +130,18 @@ Laboratory (done, v0.8.0 — see docs/phase-5-lab-report.md):
       controller kill 39.4 s), 1200/1200 frames each
 - [x] 144 tests (9 new)
 
-Still planned in Phase 5 (each needs the owner's go-ahead):
-- [ ] Workflow Builder (React Flow)
-- [ ] Cost estimator (user-configured prices; clearly hypothetical) · Reports · Settings
+Platform (done, v0.9.0 — see docs/phase-5-platform-report.md):
+- [x] Workflow Builder (React Flow 12.12.1, pinned): one input per step, cycles refused, video-only outputs can
+      feed steps; checked by the same backend validator as Copilot drafts; run only after checking this exact graph;
+      AI drafts open in the builder; local draft saved in the browser
+- [x] Settings: admin-edited cost model (no prices shipped; validated; changes audited) + read-only runtime
+      configuration from an explicit allowlist (no URLs, tokens, ARNs or bucket names)
+- [x] Cost Estimator: measured usage (busy worker time, S3 current bytes, SQS counters kept 35 days) × entered
+      prices; money only for priced lines; always labelled hypothetical; cloud vCPU line is comparison only
+- [x] Reports: 1/7/30-day summary of jobs, reliability, cluster, AI, storage, security, lab and costs; HTML export
+- [x] 148 tests (4 new); live: drawn workflow checked and run to completion; pages verified in the browser
+
+Phase 5 is complete.
 
 ## Phase 6 — Optional AI media
 - [ ] Whisper transcription, subtitles, summaries, chapters, transcript Q&A, highlights, scene detection

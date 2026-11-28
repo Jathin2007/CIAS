@@ -69,12 +69,12 @@ def count_call(op: str) -> None:
         r = doorbell.get_redis()
         key = f"rg:sqs:calls:{datetime.now(UTC):%Y%m%d}"
         r.hincrby(key, op, 1)
-        r.expire(key, 8 * 86400)
+        r.expire(key, 35 * 86400)   # a month of measured usage for the cost estimator
     except Exception:  # metrics must never break dispatch
         pass
 
 
-def call_counts(days: int = 7) -> dict:
+def call_counts(days: int = 7) -> dict:  # days ≤ 35 (counter retention)
     r = doorbell.get_redis()
     out = {}
     for key in sorted(r.scan_iter(match="rg:sqs:calls:*")):

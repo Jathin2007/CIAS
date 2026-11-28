@@ -470,3 +470,15 @@ class ChaosExperiment(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[dict] = mapped_column(JSONB, default=dict)   # measured timeline and verdict
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class AppSetting(Base):
+    """Small, validated, admin-editable settings (Phase 5). Each key has a Pydantic schema in
+    services/settings.py; nothing secret is ever stored here."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

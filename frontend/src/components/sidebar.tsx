@@ -14,6 +14,7 @@ import {
   ListChecks,
   LogOut,
   Menu,
+  PenLine,
   Clapperboard,
   Settings,
   ShieldCheck,
@@ -53,6 +54,7 @@ const SECTIONS: { title: string; items: Item[] }[] = [
     items: [
       { label: "AI Copilot", href: "/copilot", icon: Bot },
       { label: "Workflows", href: "/workflows", icon: Workflow },
+      { label: "Workflow Builder", href: "/workflows/builder", icon: PenLine },
       { label: "AI Workspace", icon: Sparkles, phase: 6 },
     ],
   },
@@ -61,22 +63,26 @@ const SECTIONS: { title: string; items: Item[] }[] = [
     items: [
       { label: "Benchmark Lab", href: "/benchmarks", icon: BarChart3 },
       { label: "Chaos Lab", href: "/chaos", icon: Zap },
-      { label: "Cost Optimizer", icon: Coins, phase: 5 },
+      { label: "Cost Estimator", href: "/costs", icon: Coins },
     ],
   },
   {
     title: "Governance",
     items: [
       { label: "Security & Audit", href: "/security", icon: ShieldCheck },
-      { label: "Reports", icon: FileText, phase: 5 },
-      { label: "Settings", icon: Settings, phase: 5 },
+      { label: "Reports", href: "/reports", icon: FileText },
+      { label: "Settings", href: "/settings", icon: Settings },
     ],
   },
 ];
 
 function NavList({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+  // The most specific matching item is active (/workflows/builder, not also /workflows).
+  const hrefs = SECTIONS.flatMap((s) => s.items.map((i) => i.href).filter((h): h is string => !!h));
+  const matches = (href: string) => (href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`));
+  const best = hrefs.filter(matches).sort((a, b) => b.length - a.length)[0];
+  const isActive = (href: string) => href === best;
 
   return (
     <nav aria-label="Primary" className="space-y-6">
@@ -194,7 +200,7 @@ export function Sidebar() {
         <Account />
         <div className="mt-3 flex items-center gap-2 px-3 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          Phase 5 · v0.8.0
+          Phase 5 · v0.9.0
         </div>
       </aside>
     </>

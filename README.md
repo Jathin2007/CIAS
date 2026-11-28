@@ -8,7 +8,8 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 5 in progress.** Benchmark Lab (measured strategy × worker-count runs with CSV/HTML
+> **Status: Phase 5 complete.** Visual Workflow Builder, Reports (HTML export), a hypothetical Cost
+> Estimator using prices you enter, and Settings. Benchmark Lab (measured strategy × worker-count runs with CSV/HTML
 > export) and Chaos Lab (deliberate worker crash/hang with a measured recovery timeline).
 > Phase 5 security: Local accounts with viewer, operator and admin
 > roles, per-user ownership, rate limits and an audit log of every change and sign-in; create the
