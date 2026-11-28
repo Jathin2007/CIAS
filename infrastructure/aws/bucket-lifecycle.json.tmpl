@@ -1,0 +1,12 @@
+{
+  "Rules": [
+    { "ID": "abort-incomplete-multipart", "Status": "Enabled", "Filter": {},
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 } },
+    { "ID": "expire-noncurrent-versions", "Status": "Enabled", "Filter": {},
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 7 } },
+    { "ID": "clean-expired-delete-markers", "Status": "Enabled", "Filter": {},
+      "Expiration": { "ExpiredObjectDeleteMarker": true } },
+    { "ID": "expire-app-tmp", "Status": "Enabled", "Filter": { "Prefix": "app/tmp/" },
+      "Expiration": { "Days": 1 } }
+  ]
+}

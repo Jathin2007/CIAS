@@ -13,5 +13,5 @@ if [[ -n "$WORKERS" ]]; then
   echo "Stopped $(echo "$WORKERS" | wc -l | tr -d ' ') worker container(s)."
 fi
 # 3. Everything else.
-docker compose down
+docker compose --profile aws down
 echo "Stopped. Data volumes kept: rendergrid_rg-pgdata, rendergrid_rg-redis, rendergrid_rg-media"

@@ -37,6 +37,24 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # ---- Storage mode (Phase 5A) ----
+    # local: everything on the Docker volume; works offline, needs no AWS.
+    # s3:    hybrid — media stays on the volume for FFmpeg, and every upload and output is also
+    #        stored in a private S3 bucket (checksummed, versioned); downloads use presigned URLs.
+    storage_mode: str = "local"
+    aws_region: str = "ap-southeast-2"
+    s3_bucket: str = ""
+    s3_prefix: str = "app/"                    # the app role may only touch this prefix
+    presign_ttl_seconds: int = 300
+    multipart_threshold_mb: int = 8
+    # Credentials come from the broker (an isolated container) — never from env vars or files here.
+    aws_broker_url: str = "http://aws-broker:8090"
+    aws_broker_token: str = ""
+    # Broker only: the restricted role it hands out credentials for.
+    aws_app_role_arn: str = ""
+    aws_session_seconds: int = 3600
+    storage_sync_interval_seconds: float = 3.0
+
     # ---- Phase 3 controller (only the controller service uses these) ----
     docker_url: str = "http://docker-proxy:2375"  # allowlisting socket proxy, never the raw socket
     worker_image: str = "rendergrid/python:dev"

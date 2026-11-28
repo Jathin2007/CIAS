@@ -36,6 +36,13 @@ def create_job(payload: JobCreate, db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, payload.input_asset_id)
     if asset is None:
         raise HTTPException(422, "input_asset_id must reference an existing file")
+    if not asset.local_present:  # evicted in hybrid mode: bring it back from S3 first (SHA-256 verified)
+        from rendergrid.cloud.object_store import StoreError
+        from rendergrid.cloud.sync import StorageActionError, restore_local
+        try:
+            restore_local(db, asset)
+        except (StorageActionError, StoreError) as exc:
+            raise HTTPException(409, f"Input is not on the local volume and could not be restored: {exc}") from exc
     try:
         job = svc.create_job(db, queue.get_redis(), payload, asset, storage.resolve(asset.stored_path))
     except svc.JobRejected as exc:

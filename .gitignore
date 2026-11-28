@@ -28,3 +28,9 @@ benchmarks/results/
 .DS_Store
 .idea/
 .vscode/
+
+# Rendered AWS policies (contain the account ID) and Terraform state
+infrastructure/aws/rendered/
+infrastructure/terraform/.terraform/
+infrastructure/terraform/*.tfstate*
+infrastructure/terraform/terraform.tfvars

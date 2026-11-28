@@ -1,6 +1,6 @@
 # RenderGrid AI — Architecture
 
-Status: Phases 1–4 implemented. Later phases are described as plans and labelled as such.
+Status: Phases 1–4 and 5A (hybrid S3 storage) implemented. Later phases are described as plans and labelled as such.
 
 ## 1. Context and constraints
 
@@ -243,6 +243,50 @@ for, and mapping "720p" to a thumbnail. The design therefore never trusts its ou
 | Meaning | Numbers in answers are checked against the facts; claims of having acted are flagged; diagnosis evidence is checked against the data sent; workflow plans are cross-checked against the request text. |
 | Authority | Actions are an allowlist (worker policy, retry/cancel/pause/resume a job), validated against live state, limited to fields the user's words named, single-use and time-limited, executed only on approval, and audited. The model has no path to Docker, the controller, files or a shell. |
 | Availability | One request at a time; 429 when busy, 503 when Ollama is down. Nothing else depends on it. |
+
+### ADR-11: Hybrid cloud storage with a credential broker (Phase 5A)
+
+**Modes.** `local`: everything on the Docker volume, no AWS involved, works offline. `s3`: FFmpeg still
+reads and writes the volume (it needs local files), and every upload and output is also stored in a
+private, versioned S3 bucket in ap-southeast-2. The provider interface (`cloud/object_store.py`:
+`LocalObjectStore` / `S3ObjectStore`) lets the same application code run in both modes.
+
+```
+ Mac: ~/.aws (owner's `aws login` session, full access)
+        │ read-only mount
+   aws-broker ──AssumeRole──► rendergrid-app (S3 app/ prefix only, 1 h credentials)
+        │ rg-cloud (internal) + bearer token
+   api ─────────────► presigned URLs, diagnostics, version restore, evict/restore
+   storage-sync ────► upload + verify new uploads/outputs (retries, crash recovery)
+   workers / controller: no AWS settings, no internet (unchanged)
+```
+
+**Why a broker.** The owner's session has full account access and must not reach the application.
+Long-lived access keys for an IAM user would have to sit in a file. The broker keeps the powerful
+session in one small, read-only container with no published port. It hands out short-lived
+credentials for a role whose permissions were verified live: 13 allowed/denied checks, including
+no listing outside `app/` and no permanent version deletion. botocore refreshes the credentials
+automatically.
+
+**Integrity and recovery.**
+- **Uploads:** S3 validates a SHA-256 checksum on upload, per part for multipart uploads above
+  8 MB. Our whole-file SHA-256 is stored as metadata, and a HEAD request after upload compares size,
+  metadata and (for single-part uploads) S3's own checksum.
+- **Downloads** are re-hashed before use.
+- **Versioning:** with versioning on, deletes are soft (delete markers). Old versions expire after
+  7 days.
+- **Restore:** "make version current" copies the chosen version over the key, then checks the
+  recorded SHA-256.
+
+**Local copies.** A synced file's volume copy can be evicted to free disk space. A job on an evicted
+file restores it first, with the hash verified. Inline playback uses the local copy (HTTP Range, no
+S3 egress). Downloads use version-pinned SigV4 presigned URLs that expire after 5 minutes. The
+bucket stays private: an unsigned URL returns 403.
+
+**Not yet (planned):**
+- presigned *uploads* from the browser (needs a bucket CORS rule, which requires approval)
+- SQS task distribution (Phase 5B)
+- AWS Budgets alerts
 
 ## 4. Data model
 

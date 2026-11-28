@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -53,21 +53,53 @@ def media_detail(asset_id: uuid.UUID, db: Session = Depends(get_db)):
     return get_asset(db, asset_id)
 
 
+def _filename(asset: MediaAsset) -> str:
+    if asset.kind == "output":
+        return f"rendergrid-{asset.id.hex[:8]}{Path(asset.stored_path).suffix}"
+    return asset.original_filename
+
+
+def _presign(asset: MediaAsset, attachment: bool):
+    """A short-lived S3 URL for this exact object version, or None in local mode / not yet synced."""
+    from rendergrid.cloud.object_store import get_store
+
+    if asset.sync_status != "synced" or not asset.object_key:
+        return None
+    try:
+        store = get_store()
+        if not store.remote:
+            return None
+        return store.presign_get(asset.object_key, _filename(asset), asset.content_type, asset.object_version,
+                                 attachment=attachment)
+    except Exception:  # broker or AWS unavailable → fall back to the local copy (never fail the download)
+        return None
+
+
 @router.get("/{asset_id}/content")
 def media_content(asset_id: uuid.UUID, download: bool = False, db: Session = Depends(get_db)):
-    """Stream the file. Supports HTTP Range requests (used by the video player)."""
+    """Stream the file (HTTP Range supported). In hybrid mode, downloads — and any file whose
+    local copy was evicted — redirect to a presigned S3 URL valid for a few minutes."""
     asset = get_asset(db, asset_id)
     path = storage.resolve(asset.stored_path)
-    if not path.is_file():
-        raise HTTPException(410, "File is missing from storage")
-    if asset.kind == "output":
-        filename = f"rendergrid-{asset.id.hex[:8]}{Path(asset.stored_path).suffix}"
-    else:
-        filename = asset.original_filename
-    return FileResponse(
-        path, media_type=asset.content_type, filename=filename,
-        content_disposition_type="attachment" if download else "inline",
-    )
+    local_ok = asset.local_present and path.is_file()
+    if download or not local_ok:
+        signed = _presign(asset, attachment=download)
+        if signed:
+            return RedirectResponse(signed[0], status_code=307, headers={"Cache-Control": "no-store"})
+    if not local_ok:
+        raise HTTPException(410, "File is not on the local volume and no S3 copy is available")
+    return FileResponse(path, media_type=asset.content_type, filename=_filename(asset),
+                        content_disposition_type="attachment" if download else "inline")
+
+
+@router.get("/{asset_id}/link")
+def media_link(asset_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Where a download will come from: a presigned S3 URL (hybrid) or the API (local)."""
+    asset = get_asset(db, asset_id)
+    signed = _presign(asset, attachment=True)
+    if signed:
+        return {"source": "s3-presigned", "url": signed[0], "expires_at": signed[1], "version_id": asset.object_version}
+    return {"source": "api", "url": f"/api/v1/media/{asset.id}/content?download=true", "expires_at": None}
 
 
 @router.delete("/{asset_id}", status_code=204)

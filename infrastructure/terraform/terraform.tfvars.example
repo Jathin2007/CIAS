@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+bucket_name    = "rendergrid-ai-media-xxxxxxxx"
+admin_role_arn = "arn:aws:iam::<account-id>:role/managed/AccountFullAccessRole"

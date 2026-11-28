@@ -73,6 +73,29 @@
 - [x] Found and fixed live: stale worker images (rolling update), false heartbeat kills after host sleep
 - [x] 98 tests (fake Ollama for AI paths); live runs with qwen2.5:3b
 
+## Phase 5A — Hybrid cloud storage (Amazon S3) — mandatory AWS integration
+- [x] Read-only inspection: identity (`aws login` session as AccountFullAccessRole), bucket private + SSE-S3 + owner-enforced
+- [x] Approved and applied (AWS CLI): IAM role `rendergrid-app` (S3 app/ prefix only), versioning, 4 lifecycle rules, TLS-only bucket policy
+- [x] Least privilege verified live: 13/13 allow/deny checks (no outside listing, no version deletes, no IAM)
+- [x] Credential broker container (owner session read-only, 1-hour role credentials, bearer token); no AWS secrets in files
+- [x] Storage provider interface: LocalObjectStore / S3ObjectStore; `RG_STORAGE_MODE=local|s3`; local mode never touches AWS
+- [x] storage-sync service: SHA-256-verified uploads (multipart ≥ 8 MB), retries, crash recovery
+- [x] Presigned SigV4 downloads (5 min, version-pinned); private bucket (unsigned → 403)
+- [x] Evict / restore local copies; jobs restore evicted inputs; outputs synced
+- [x] Soft delete (delete markers) and version recovery with SHA-256 check
+- [x] Diagnostics (identity, region, versioning, encryption, public access, policy, lifecycle) + live round-trip test
+- [x] Storage Manager page; Terraform equivalent (`infrastructure/terraform/`, not applied); policy templates without account ID
+- [x] 109 tests (moto S3/STS) + real-AWS lifecycle verified with a 56 KB file (docs/phase-5a-report.md)
+- [ ] Presigned browser uploads (needs bucket CORS rule — approval required)
+- [ ] Backups and reports to S3 (database dump, benchmark exports)
+
+## Phase 5B — Cloud task distribution (Amazon SQS) — planned
+- [ ] Queue provider interface: current Postgres-scheduler/Redis-doorbell vs SQS (Standard queue + DLQ, both free-plan eligible)
+- [ ] Explicitly model the differences: SQS has no priority (separate queues or Postgres stays the scheduler), at-least-once with visibility timeout (extend while running; ≤ 12 h), receipt-handle deletes, redrive to DLQ after maxReceiveCount, 256 KB messages, long polling
+- [ ] Idempotent processing (existing atomic claims + fencing), visibility-timeout heartbeats, DLQ inspection/redrive UI
+- [ ] IAM: add SQS permissions for those two queues only (approval required); Terraform for the queues
+- [ ] AWS Budgets monthly cost budget with alert (free for the first budgets; needs an e-mail address — approval required)
+
 ## Phase 5 — Advanced platform
 - [ ] Workflow Builder (React Flow) · Chaos Lab · Benchmark Lab (CSV/HTML export)
 - [ ] Cost estimator (user-configured prices; clearly hypothetical) · Reports

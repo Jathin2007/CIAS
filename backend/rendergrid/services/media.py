@@ -112,6 +112,7 @@ def delete_asset(db: Session, asset: MediaAsset) -> None:
         if owner is not None:
             owner.output_asset_id = None
 
+    removed_assets = [asset] + [j.output_asset for j in jobs if j.output_asset is not None]
     dirs = [str(PurePath(asset.stored_path).parent)]
     for job in reversed(jobs):  # most downstream first
         dirs.append(storage.job_dir_rel(str(job.id)))
@@ -127,3 +128,7 @@ def delete_asset(db: Session, asset: MediaAsset) -> None:
             storage.remove_tree(d)
         except OSError:
             log.exception("failed to remove %s", d)
+    # Hybrid mode: soft-delete the S3 copies too (versioning keeps them recoverable for 7 days).
+    from rendergrid.cloud.sync import delete_remote
+    for a in removed_assets:
+        delete_remote(a)

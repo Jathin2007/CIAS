@@ -37,11 +37,20 @@ WORKFLOW_STATUSES = ("running", "completed", "failed", "cancelled")
 STEP_STATUSES = ("waiting", "running", "completed", "failed", "cancelled")
 
 ASSET_KINDS = ("upload", "output")
+SYNC_STATUSES = ("local_only", "pending", "syncing", "synced", "failed")
+
+
+def _initial_sync_status() -> str:
+    from rendergrid.config import get_settings
+    return "pending" if get_settings().storage_mode == "s3" else "local_only"
 
 
 class MediaAsset(Base):
     __tablename__ = "media_assets"
-    __table_args__ = (CheckConstraint(f"kind IN {ASSET_KINDS}", name="ck_media_kind"),)
+    __table_args__ = (
+        CheckConstraint(f"kind IN {ASSET_KINDS}", name="ck_media_kind"),
+        CheckConstraint(f"sync_status IN {SYNC_STATUSES}", name="ck_media_sync_status"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     kind: Mapped[str] = mapped_column(String(16), index=True)
@@ -63,6 +72,19 @@ class MediaAsset(Base):
     # Exact count of video packets (frames); computed lazily for segment planning.
     video_frames: Mapped[int | None] = mapped_column(Integer)
     probe: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+    # Hybrid cloud storage (Phase 5A). The volume copy is what FFmpeg reads; the S3 object is the
+    # durable copy. local_present=False means the volume copy was evicted and can be restored.
+    sync_status: Mapped[str] = mapped_column(String(16), default=_initial_sync_status,
+                                             server_default="local_only", index=True)
+    object_key: Mapped[str | None] = mapped_column(String(512))
+    object_version: Mapped[str | None] = mapped_column(String(128))
+    object_etag: Mapped[str | None] = mapped_column(String(128))
+    object_checksum: Mapped[str | None] = mapped_column(String(128))   # base64 SHA-256 verified by S3
+    sync_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sync_error: Mapped[str | None] = mapped_column(Text)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    local_present: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

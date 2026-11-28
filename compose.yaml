@@ -12,6 +12,10 @@ x-python-env: &python-env
   RG_JOB_TIMEOUT_SECONDS: ${RG_JOB_TIMEOUT_SECONDS:-1800}
   RG_OLLAMA_URL: ${RG_OLLAMA_URL:-http://host.docker.internal:11434}
   RG_OLLAMA_MODEL: ${RG_OLLAMA_MODEL:-qwen2.5:3b}
+  RG_STORAGE_MODE: ${RG_STORAGE_MODE:-local}
+  RG_AWS_REGION: ${AWS_REGION:-ap-southeast-2}
+  RG_S3_BUCKET: ${RG_S3_BUCKET:-}
+  RG_S3_PREFIX: ${RG_S3_PREFIX:-app/}
   TMPDIR: /data/tmp
 
 services:
@@ -53,10 +57,12 @@ services:
   api:
     build: ./backend
     image: rendergrid/python:dev
-    environment: *python-env
+    environment:
+      <<: *python-env
+      RG_AWS_BROKER_TOKEN: ${RG_AWS_BROKER_TOKEN:-}   # only api and storage-sync receive this
     volumes:
       - rg-media:/data
-    networks: [rg-data, rg-edge]
+    networks: [rg-data, rg-edge, rg-cloud]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -145,7 +151,56 @@ services:
     labels: { com.rendergrid.role: frontend }
     restart: unless-stopped
 
+  # ---- Hybrid cloud mode only (`docker compose --profile aws …`, set RG_STORAGE_MODE=s3) ----
+
+  # The ONLY container that can see the owner's AWS session (~/.aws, read-only). It assumes the
+  # least-privilege role rendergrid-app and hands 1-hour credentials to api and storage-sync.
+  aws-broker:
+    profiles: [aws]
+    image: rendergrid/python:dev
+    command: ["python", "-m", "rendergrid.cloud.broker"]
+    environment:
+      HOME: /home/rendergrid
+      AWS_PROFILE: ${AWS_PROFILE:-rendergrid}
+      AWS_REGION: ${AWS_REGION:-ap-southeast-2}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-ap-southeast-2}
+      RG_AWS_REGION: ${AWS_REGION:-ap-southeast-2}
+      RG_AWS_APP_ROLE_ARN: ${RG_AWS_APP_ROLE_ARN:-}
+      RG_AWS_BROKER_TOKEN: ${RG_AWS_BROKER_TOKEN:-}
+    volumes:
+      - ${HOME}/.aws:/home/rendergrid/.aws:ro
+    networks: [rg-cloud, rg-edge]   # rg-edge only for outbound HTTPS to AWS STS
+    read_only: true
+    tmpfs: ["/tmp"]
+    mem_limit: 160m
+    cpus: 0.25
+    labels: { com.rendergrid.role: aws-broker }
+    restart: unless-stopped
+
+  # Uploads new uploads/outputs to S3 with checksum verification; retries; recovers crashes.
+  storage-sync:
+    profiles: [aws]
+    image: rendergrid/python:dev
+    command: ["python", "-m", "rendergrid.cloud.sync"]
+    environment:
+      <<: *python-env
+      RG_AWS_BROKER_TOKEN: ${RG_AWS_BROKER_TOKEN:-}
+    volumes:
+      - rg-media:/data
+    networks: [rg-data, rg-cloud, rg-edge]
+    depends_on:
+      api: { condition: service_healthy }
+      aws-broker: { condition: service_started }
+    read_only: true
+    tmpfs: ["/tmp"]
+    mem_limit: 256m
+    cpus: 0.5
+    labels: { com.rendergrid.role: storage-sync }
+    restart: unless-stopped
+
 networks:
+  rg-cloud:            # broker ↔ api / storage-sync only
+    internal: true
   rg-data:
     internal: true
   rg-edge: {}

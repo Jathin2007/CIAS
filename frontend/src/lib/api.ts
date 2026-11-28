@@ -572,3 +572,67 @@ export const workflows = {
   get: (id: string) => request<WorkflowRun>(`/workflows/${id}`),
   cancel: (id: string) => request<WorkflowRun>(`/workflows/${id}/cancel`, { method: "POST" }),
 };
+
+// ---- Phase 5A: hybrid cloud storage ------------------------------------------------------------
+
+export interface StorageCheck {
+  ok: boolean;
+  value?: unknown;
+  error?: string;
+  ms: number;
+}
+
+export interface StorageStatus {
+  mode: "local" | "s3";
+  local_volume: { total_bytes: number; used_bytes: number; free_bytes: number };
+  sync: { by_status: Record<string, { files: number; bytes: number }>; evicted_local_copies: number };
+  provider: { provider: "local" | "s3"; bucket?: string; prefix?: string; region?: string; note?: string; error?: string; checks?: Record<string, StorageCheck> };
+  usage?: { current_objects: number; current_bytes: number; noncurrent_versions: number; noncurrent_bytes: number; delete_markers: number };
+  credentials?: { source: string; role: string };
+}
+
+export interface StorageAsset {
+  id: string;
+  kind: "upload" | "output";
+  name: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  sync_status: "local_only" | "pending" | "syncing" | "synced" | "failed";
+  sync_error: string | null;
+  sync_attempts: number;
+  object_key: string | null;
+  object_version: string | null;
+  object_checksum: string | null;
+  synced_at: string | null;
+  local_present: boolean;
+  created_at: string;
+}
+
+export interface ObjectVersion {
+  version_id: string;
+  latest: boolean;
+  size: number;
+  modified: string;
+  etag: string | null;
+  delete_marker: boolean;
+}
+
+const post = <T,>(path: string) => request<T>(path, { method: "POST" });
+
+export const cloud = {
+  status: () => request<StorageStatus>("/storage/status"),
+  diagnostics: () => request<{ checks: Record<string, StorageCheck>; cached?: boolean }>("/storage/diagnostics"),
+  roundTrip: () =>
+    post<{ ok: boolean; key: string; bytes: number; checksum_verified?: boolean; put_ms?: number; get_ms?: number; delete_ms?: number; error?: string }>(
+      "/storage/diagnostics/round-trip",
+    ),
+  assets: () => request<StorageAsset[]>("/storage/assets"),
+  evict: (id: string) => post<{ local_present: boolean }>(`/storage/assets/${id}/evict`),
+  restoreLocal: (id: string) => post<{ local_present: boolean }>(`/storage/assets/${id}/restore-local`),
+  resync: (id: string) => post<{ sync_status: string }>(`/storage/assets/${id}/resync`),
+  versions: (id: string) => request<{ key: string; current_version: string | null; versions: ObjectVersion[] }>(`/storage/assets/${id}/versions`),
+  restoreVersion: (id: string, vid: string) =>
+    post<{ restored_from: string; new_version: string }>(`/storage/assets/${id}/versions/${encodeURIComponent(vid)}/restore`),
+  link: (id: string) => request<{ source: "s3-presigned" | "api"; url: string; expires_at: string | null }>(`/media/${id}/link`),
+};

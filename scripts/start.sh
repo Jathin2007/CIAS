@@ -7,7 +7,25 @@ if [[ ! -f .env ]]; then
   sed -i '' "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" .env
   echo "Created .env with a generated database password."
 fi
-docker compose up --build -d --remove-orphans
+# Fill in settings added after this .env was created, without touching existing values.
+while IFS= read -r line; do
+  key="${line%%=*}"
+  [[ "$line" =~ ^[A-Z_]+= ]] && ! grep -q "^${key}=" .env && echo "$line" >> .env
+done < .env.example
+if grep -q '^RG_AWS_BROKER_TOKEN=$' .env; then
+  sed -i '' "s/^RG_AWS_BROKER_TOKEN=$/RG_AWS_BROKER_TOKEN=$(openssl rand -hex 24)/" .env
+fi
+MODE=$(grep -E '^RG_STORAGE_MODE=' .env | cut -d= -f2)
+PROFILE_ARGS=()
+if [[ "$MODE" == "s3" ]]; then
+  PROFILE_ARGS=(--profile aws)
+  echo "Hybrid cloud mode: S3 bucket $(grep -E '^RG_S3_BUCKET=' .env | cut -d= -f2) via the credential broker."
+  aws sts get-caller-identity --profile "$(grep -E '^AWS_PROFILE=' .env | cut -d= -f2)" >/dev/null 2>&1 \
+    || echo "WARNING: your AWS session looks expired; run: aws login --profile rendergrid"
+else
+  echo "Local mode: no AWS connection will be made."
+fi
+docker compose "${PROFILE_ARGS[@]}" up --build -d --remove-orphans
 echo "Waiting for the API to become healthy…"
 for _ in $(seq 1 60); do
   if curl -fsS -m 2 "http://localhost:${RG_API_PORT:-8100}/api/v1/health" >/dev/null 2>&1; then

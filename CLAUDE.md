@@ -28,6 +28,27 @@ and `docs/implementation-checklist.md` for what is done vs planned.
   moved to 3300 in `~/.hermes/config.yaml` on 2026-11-27. Never let other local tools take
   ports 3000/8100. Docker's VM is still 8 GB (spec target 6 GB): keep heavy tests bounded.
 
+## AWS (hybrid cloud mode, Phase 5A+) — non-negotiables
+
+- Two modes, chosen by `RG_STORAGE_MODE` in `.env`: `local` (default; Docker volume only, works
+  offline, no AWS code path runs) and `s3` (hybrid: volume for FFmpeg + private versioned S3 bucket).
+  Start/stop with `scripts/start.sh` / `scripts/stop.sh`; they add `--profile aws` when needed.
+- **Credentials:** never hardcode, never put AWS keys or session tokens in `.env`, files, logs, the
+  frontend or prompts. Only the `aws-broker` container sees the owner's `aws login` session (`~/.aws`
+  mounted read-only). It assumes the least-privilege role `rendergrid-app` and serves 1-hour credentials
+  to `api` and `storage-sync` (bearer token `RG_AWS_BROKER_TOKEN`, a random shared secret). Workers and
+  the controller have no AWS settings and no internet.
+- **The app role** may only read/write objects under `app/` in the bucket and read bucket settings. It
+  cannot list other prefixes, delete versions, change policies or touch IAM (verified live, 13/13).
+- **No billable infrastructure without explicit approval.** No EC2, ECS/Fargate, RDS, NAT gateways or
+  load balancers. IAM changes, bucket settings and `terraform apply` need the user's explicit OK first.
+  Use tiny test files. Do not upgrade the AWS Free plan.
+- Policy files in `infrastructure/aws/*.json.tmpl` and `infrastructure/terraform/` contain no account ID;
+  `infrastructure/aws/render.sh` renders them into git-ignored `rendered/`.
+- Integrity: S3 verifies a SHA-256 per upload (per part for multipart); we also store the whole-file
+  SHA-256 as metadata and re-hash downloads. Presigned URLs are SigV4, 5 minutes, version-pinned.
+- If Docker credentials fail: the owner re-runs `aws login --profile rendergrid` on the Mac.
+
 ## Layout
 
 ```
@@ -40,6 +61,8 @@ backend/            FastAPI app + worker (one image: rendergrid/python:dev)
     orchestration/  controller (autoscale, health, metrics, rolling updates), policy.py (pure decisions), docker_api.py
     ai/             Ollama client (1 slot, audit), context (facts + untrusted data), copilot, diagnose, workflow_gen
     services/workflows.py   workflow DAG schema, validator, request cross-check, estimator, runner
+    cloud/          object_store (local | S3), sync service, credential broker + client
+infrastructure/     aws/ policy templates · terraform/ equivalent IaC (not yet applied by Terraform)
     models.py       SQLAlchemy models; migrations in backend/alembic/versions
   tests/            pytest — runs against real Postgres/Redis/FFmpeg in the api container
 frontend/           Next.js 16 (App Router), Tailwind 4, Recharts; all data pages are client components
@@ -55,6 +78,7 @@ workers/ orchestration/ ai/ monitoring/ infrastructure/ benchmarks/  — reserve
 ./scripts/stop.sh                     # stop, keep data
 ./scripts/smoke-test.sh               # live end-to-end (SMOKE_STRATEGY=segmented for parallel)
 ./scripts/workers.sh 2                # pin the pool at 1–3 workers; `auto` restores autoscaling
+aws login --profile rendergrid        # (on the Mac) refresh the owner's session for hybrid mode
 ./scripts/compare-strategies.sh video.mp4 6 medium   # measured single vs segmented
 docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
 ```

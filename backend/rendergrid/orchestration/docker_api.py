@@ -35,8 +35,8 @@ COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 # Environment variables a worker container receives (copied from the controller's own env).
 WORKER_ENV_ALLOWLIST = (
     "RG_DATABASE_URL", "RG_REDIS_URL", "RG_MEDIA_ROOT", "RG_FFMPEG_THREADS",
-    "RG_JOB_TIMEOUT_SECONDS", "RG_MAX_UPLOAD_MB", "TMPDIR",
-)
+    "RG_JOB_TIMEOUT_SECONDS", "RG_MAX_UPLOAD_MB", "TMPDIR", "RG_STORAGE_MODE",
+)  # never AWS settings or tokens: workers have no internet and no cloud access
 _ID = re.compile(r"^[a-f0-9]{12,64}$")
 
 

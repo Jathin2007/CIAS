@@ -17,6 +17,10 @@ os.environ["RG_REDIS_URL"] = os.environ.get("RG_REDIS_URL", "redis://redis:6379/
 _media = tempfile.mkdtemp(prefix="rg-test-media-")
 os.environ["RG_MEDIA_ROOT"] = _media
 os.environ["TMPDIR"] = tempfile.gettempdir()
+# Tests never depend on how the app is being run: local mode, no AWS settings or broker secret.
+os.environ["RG_STORAGE_MODE"] = "local"
+for _k in ("RG_AWS_BROKER_TOKEN", "RG_S3_BUCKET", "RG_AWS_APP_ROLE_ARN"):
+    os.environ.pop(_k, None)
 
 import psycopg  # noqa: E402
 import pytest  # noqa: E402

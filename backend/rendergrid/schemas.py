@@ -114,6 +114,10 @@ class MediaOut(BaseModel):
     bit_rate: int | None
     format_name: str | None
     video_frames: int | None = None
+    sync_status: str = "local_only"
+    object_version: str | None = None
+    synced_at: datetime | None = None
+    local_present: bool = True
     created_at: datetime
 
 
