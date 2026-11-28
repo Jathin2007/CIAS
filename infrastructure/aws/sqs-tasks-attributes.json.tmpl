@@ -1,0 +1,8 @@
+{
+  "VisibilityTimeout": "60",
+  "MessageRetentionPeriod": "86400",
+  "ReceiveMessageWaitTimeSeconds": "20",
+  "MaximumMessageSize": "4096",
+  "SqsManagedSseEnabled": "true",
+  "RedrivePolicy": "{\"deadLetterTargetArn\":\"arn:aws:sqs:${REGION}:${ACCOUNT_ID}:rendergrid-tasks-dlq\",\"maxReceiveCount\":\"3\"}"
+}

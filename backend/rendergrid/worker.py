@@ -65,6 +65,9 @@ class Worker:
         self.r = queue.get_redis()
         self.stop = threading.Event()
         self.current_task: str | None = None
+        self.current_receipt: str | None = None   # SQS mode: receipt handle of the message being worked on
+        self._last_extend = 0.0
+        self.sqs_stats = {"received": 0, "processed": 0, "duplicates": 0, "not_ready": 0, "poison": 0}
         self.current_kind = ""
         self.current_job = ""
         self.completed = 0
@@ -88,6 +91,7 @@ class Worker:
             "tasks_completed": self.completed,
             "tasks_failed": self.failed,
             "ffmpeg_threads": self.settings.ffmpeg_threads,
+            "sqs": ",".join(f"{k}={v}" for k, v in self.sqs_stats.items()) if self.settings.queue_mode == "sqs" else "",
             "started_at": self.started_at,
             "last_seen": datetime.now(UTC).isoformat(),
         })
@@ -100,9 +104,76 @@ class Worker:
                 if self.current_task:
                     with SessionLocal() as db:
                         svc.extend_lease(db, uuid.UUID(self.current_task), self.id)
+                self._extend_visibility()
             except Exception:
                 log.exception("heartbeat failed")
             self._hb_stop.wait(self.settings.worker_heartbeat_seconds)
+
+    def _connect_sqs(self):
+        """Build the SQS client via the broker. If credentials are unavailable (e.g. the owner's
+        session needs `aws login`), stay up and retry instead of exiting and churning containers."""
+        from rendergrid.cloud.credentials import CredentialsUnavailable, reset
+        from rendergrid.cloud.queues import QueueError, get_queue, reset_queue
+        try:
+            return get_queue()
+        except (CredentialsUnavailable, QueueError) as exc:
+            log.warning("cannot reach SQS yet (%s); retrying in 15 s", exc)
+            reset_queue()
+            reset()
+            self.stop.wait(15)
+            return None
+
+    def _extend_visibility(self) -> None:
+        """SQS mode: keep the in-progress message invisible. Extended every ~20 s to the full
+        timeout, so a crash makes it reappear within one timeout (and costs few requests)."""
+        receipt = self.current_receipt
+        if receipt and time.monotonic() - self._last_extend >= self.settings.sqs_visibility_seconds / 3:
+            from rendergrid.cloud.queues import get_queue
+            get_queue().extend(receipt)
+            self._last_extend = time.monotonic()
+
+    def process_sqs(self, q, wait_seconds: int | None = None) -> str | None:
+        """Receive one SQS message and handle it. Returns the task status, or a short label for
+        messages that were not processed ("empty", "poison", "duplicate", "not_ready")."""
+        d = q.receive(wait_seconds=wait_seconds)
+        if d is None:
+            return "empty"
+        self.sqs_stats["received"] += 1
+        if d.task_id is None:
+            # Not a RenderGrid task message. Do not delete it: make it visible again soon, so after
+            # maxReceiveCount (3) receives SQS moves it to the dead-letter queue by itself.
+            self.sqs_stats["poison"] += 1
+            log.warning("poison message %s (receive %d): %s", d.message_id, d.receive_count, d.body[:120])
+            q.release(d.receipt, delay_seconds=q.POISON_RETRY_DELAY)
+            return "poison"
+        with SessionLocal() as db:
+            task = svc.claim(db, d.task_id, self.id)
+            if task is None:
+                status = db.scalar(select(Task.status).where(Task.id == d.task_id))
+                if status == "queued":   # paused job, retry backoff or job cap: not runnable now
+                    why = svc.not_runnable_reason(db, d.task_id)
+                    svc.forget_dispatch(db, d.task_id)
+                    self.sqs_stats["not_ready"] += 1
+                    label = "not_ready"
+                    log.info("message %s for task %s not usable now (%s); acknowledged, will be re-dispatched",
+                             d.message_id[:8], str(d.task_id)[:8], why)
+                else:                    # already running/completed/dead/cancelled, or gone: a duplicate
+                    self.sqs_stats["duplicates"] += 1
+                    label = "duplicate"
+                    log.info("duplicate message %s for task %s (task is %s); acknowledged",
+                             d.message_id[:8], str(d.task_id)[:8], status)
+                q.ack(d.receipt)         # Postgres keeps the truth; the dispatcher re-sends if needed
+                return label
+        self.current_receipt, self._last_extend = d.receipt, time.monotonic()
+        try:
+            result = self._execute(task)
+        finally:
+            self.current_receipt = None
+        # Any outcome is recorded in Postgres (completed, retry scheduled, dead), so the message is done.
+        # If this process dies before here, the message reappears after the visibility timeout.
+        q.ack(d.receipt)
+        self.sqs_stats["processed"] += 1
+        return result
 
     # ---- dispatcher / reaper -----------------------------------------------------
     def maybe_reap(self) -> None:
@@ -372,7 +443,11 @@ class Worker:
     def run(self) -> None:
         hb = threading.Thread(target=self._heartbeat_loop, daemon=True)
         hb.start()
-        log.info("worker %s started (ffmpeg threads=%s)", self.id, self.settings.ffmpeg_threads)
+        sqs = None
+        if self.settings.queue_mode == "sqs":
+            sqs = self._connect_sqs()
+        log.info("worker %s started (ffmpeg threads=%s, dispatch %s)", self.id, self.settings.ffmpeg_threads,
+                 self.settings.queue_mode)
         try:
             while not self.stop.is_set():
                 try:
@@ -381,7 +456,22 @@ class Worker:
                         self.stop.set()
                         break
                     self.maybe_reap()
-                    if self.process_next() is None:
+                    if self.settings.queue_mode == "sqs":
+                        if sqs is None:
+                            sqs = self._connect_sqs()
+                            continue
+                        # Long poll for the full 20 s (SQS maximum): idle workers then cost ~3 requests/min.
+                        try:
+                            self.process_sqs(sqs)
+                        except Exception as exc:
+                            from rendergrid.cloud.credentials import CredentialsUnavailable
+                            from rendergrid.cloud.queues import QueueError
+                            if not isinstance(exc, (CredentialsUnavailable, QueueError)):
+                                raise
+                            log.warning("SQS unavailable (%s); retrying in 15 s", exc)
+                            sqs = None
+                            self.stop.wait(15)
+                    elif self.process_next() is None:
                         queue.wait_for_bell(self.r, timeout=2)
                 except Exception:
                     log.exception("worker loop error; backing off")

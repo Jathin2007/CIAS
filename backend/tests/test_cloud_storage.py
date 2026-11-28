@@ -198,7 +198,9 @@ def test_broker_requires_token_and_caches_role_credentials(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "aws_broker_token", "t0ken")
     monkeypatch.setattr(s, "aws_app_role_arn", "arn:aws:iam::123456789012:role/rendergrid/rendergrid-app")
-    monkeypatch.setattr(broker, "_cached", None)
+    monkeypatch.setattr(broker, "_cached", {})
+    monkeypatch.setattr(s, "aws_worker_broker_token", "w0rker")
+    monkeypatch.setattr(s, "aws_worker_role_arn", "arn:aws:iam::123456789012:role/rendergrid/rendergrid-worker")
     with mock_aws():
         c = TestClient(broker.app)
         assert c.get("/credentials").status_code == 401
@@ -207,6 +209,8 @@ def test_broker_requires_token_and_caches_role_credentials(monkeypatch):
         assert first["Version"] == 1 and first["AccessKeyId"] and first["SessionToken"] and first["Expiration"]
         again = c.get("/credentials", headers={"Authorization": "Bearer t0ken"}).json()
         assert again["AccessKeyId"] == first["AccessKeyId"]  # cached until 10 min before expiry
+        worker = c.get("/credentials", headers={"Authorization": "Bearer w0rker"}).json()
+        assert worker["AccessKeyId"] != first["AccessKeyId"]  # a different, consume-only role
         assert c.get("/openapi.json").status_code == 404     # no schema or docs exposed
 
 

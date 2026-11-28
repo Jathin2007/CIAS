@@ -64,3 +64,71 @@ resource "aws_iam_role_policy" "app_s3" {
 output "app_role_arn" {
   value = aws_iam_role.app.arn
 }
+
+# ---- Phase 5B ----------------------------------------------------------------------------
+
+import {
+  to = aws_iam_role_policy.app_sqs
+  id = "rendergrid-app:rendergrid-app-sqs"
+}
+
+resource "aws_iam_role_policy" "app_sqs" {
+  name = "rendergrid-app-sqs"
+  role = aws_iam_role.app.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "DispatchTasks"
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = aws_sqs_queue.tasks.arn
+      },
+      {
+        Sid    = "InspectAndRedriveDeadLetters"
+        Effect = "Allow"
+        Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:SendMessage",
+                  "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = aws_sqs_queue.dlq.arn
+      },
+    ]
+  })
+}
+
+import {
+  to = aws_iam_role.worker
+  id = "rendergrid-worker"
+}
+
+import {
+  to = aws_iam_role_policy.worker_sqs
+  id = "rendergrid-worker:rendergrid-worker-sqs"
+}
+
+resource "aws_iam_role" "worker" {
+  name                 = "rendergrid-worker"
+  path                 = "/rendergrid/"
+  description          = "RenderGrid AI workers: consume the SQS task queue only"
+  max_session_duration = 3600
+  assume_role_policy   = aws_iam_role.app.assume_role_policy
+}
+
+resource "aws_iam_role_policy" "worker_sqs" {
+  name = "rendergrid-worker-sqs"
+  role = aws_iam_role.worker.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "ConsumeTheTaskQueueOnly"
+      Effect   = "Allow"
+      Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+      Resource = aws_sqs_queue.tasks.arn
+    }]
+  })
+}
+
+output "worker_role_arn" {
+  value = aws_iam_role.worker.arn
+}
+
+# AWS Budgets: intentionally not managed yet (the owner skipped it; it needs an alert e-mail).

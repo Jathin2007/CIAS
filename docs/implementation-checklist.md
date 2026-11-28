@@ -89,12 +89,19 @@
 - [ ] Presigned browser uploads (needs bucket CORS rule — approval required)
 - [ ] Backups and reports to S3 (database dump, benchmark exports)
 
-## Phase 5B — Cloud task distribution (Amazon SQS) — planned
-- [ ] Queue provider interface: current Postgres-scheduler/Redis-doorbell vs SQS (Standard queue + DLQ, both free-plan eligible)
-- [ ] Explicitly model the differences: SQS has no priority (separate queues or Postgres stays the scheduler), at-least-once with visibility timeout (extend while running; ≤ 12 h), receipt-handle deletes, redrive to DLQ after maxReceiveCount, 256 KB messages, long polling
-- [ ] Idempotent processing (existing atomic claims + fencing), visibility-timeout heartbeats, DLQ inspection/redrive UI
-- [ ] IAM: add SQS permissions for those two queues only (approval required); Terraform for the queues
-- [ ] AWS Budgets monthly cost budget with alert (free for the first budgets; needs an e-mail address — approval required)
+## Phase 5B — Cloud task distribution (Amazon SQS)
+- [x] Approved and applied: queues rendergrid-tasks (60 s visibility, 1 d retention, 20 s long poll, SSE, DLQ after 3) and rendergrid-tasks-dlq (14 d), TLS-only queue policies
+- [x] IAM: rendergrid-worker (consume task queue only) + SQS permissions on rendergrid-app; least privilege verified live (13/13)
+- [x] Queue provider interface (`RG_QUEUE_MODE=local|sqs`) with the semantic differences documented, shown in the UI and tested
+- [x] Dispatcher: next-in-line only (priority, deadline, caps), no backlog in SQS; stale re-dispatch
+- [x] SQS workers: long polling, named atomic claims, visibility extension, ack after Postgres records the outcome
+- [x] Duplicates, not-ready messages, crashes and poison messages handled; DLQ peek / redrive / delete
+- [x] Broker issues per-token roles; workers get only the worker token; mode change rolls workers
+- [x] Live on real SQS: segmented jobs, worker SIGKILL recovery, orphan redelivery as duplicate, poison → DLQ, round trip
+- [x] Found and fixed live: SKIP LOCKED on named claims caused false re-sends (14 → 6 sends); login cache must be writable; status polling cost
+- [x] Request counters per day; queue stats cached; Terraform for queues and roles (not applied)
+- [x] 121 tests (moto SQS incl. redrive policy)
+- [ ] AWS Budgets alert (skipped by the owner for now; needs an e-mail address)
 
 ## Phase 5 — Advanced platform
 - [ ] Workflow Builder (React Flow) · Chaos Lab · Benchmark Lab (CSV/HTML export)

@@ -145,10 +145,35 @@ def check_input(job_type: str, params: dict, asset: MediaAsset) -> None:
 
 
 def dispatch_ready(db: Session, r: redis.Redis, job_id: uuid.UUID | None = None) -> int:
-    """Wake idle workers if there is claimable work. Returns the number of claimable tasks."""
+    """Wake idle workers if there is claimable work. Returns the number of claimable tasks.
+    (In SQS mode the doorbell is unused; the dispatcher sends next-in-line tasks instead.)"""
     n = claimable_count(db, job_id)
     queue.ring(r, n)
     return n
+
+
+def not_runnable_reason(db: Session, task_id: uuid.UUID) -> str:
+    """Why a queued task could not be claimed right now (for logs and metrics)."""
+    row = db.execute(text("""
+        SELECT t.status, t.available_at > now() AS backoff, j.status AS job_status, j.cancel_requested,
+               j.max_parallel, (SELECT count(*) FROM tasks r WHERE r.job_id = t.job_id AND r.status = 'running') AS running
+        FROM tasks t JOIN jobs j ON j.id = t.job_id WHERE t.id = :id"""), {"id": task_id}).first()
+    if row is None:
+        return "task gone"
+    if row.backoff:
+        return "retry backoff"
+    if row.job_status not in ACTIVE_JOB or row.cancel_requested:
+        return f"job {row.job_status}"
+    if row.running >= row.max_parallel:
+        return f"job at its cap ({row.running}/{row.max_parallel})"
+    return "unknown"
+
+
+def forget_dispatch(db: Session, task_id: uuid.UUID) -> None:
+    """A delivered message could not be used (task not runnable yet): let the dispatcher re-send later."""
+    db.execute(update(Task).where(Task.id == task_id, Task.status == "queued")
+               .values(dispatched_at=None, sqs_message_id=None))
+    db.commit()
 
 
 # ---- user actions ---------------------------------------------------------------
@@ -201,7 +226,7 @@ def retry_job(db: Session, r: redis.Redis, job: Job) -> Job:
         raise InvalidTransition(f"Only failed jobs can be retried (job is {job.status})")
     reset = db.execute(update(Task).where(Task.job_id == job.id, Task.status.in_(("dead", "cancelled")))
                        .values(status="queued", attempts=0, error=None, progress=0.0, worker_id=None,
-                               available_at=now(), finished_at=None))
+                               available_at=now(), finished_at=None, dispatched_at=None))
     db.execute(update(Task).where(Task.job_id == job.id, Task.kind == "assemble", Task.status == "queued")
                .values(status="pending"))
     kept = db.scalar(select(func.count()).where(Task.job_id == job.id, Task.status == "completed"))
@@ -231,6 +256,10 @@ _CANDIDATE_SQL = text("""
     LIMIT 1
     FOR UPDATE OF t, j SKIP LOCKED
 """)
+# Claiming one *named* task (SQS mode): wait for row locks instead of skipping them. Skipping is right
+# for "any task" (claim_next takes another one), but for a named task a transient lock held by a
+# concurrent claim on the same job would otherwise look like "not runnable".
+_NAMED_SQL = text(str(_CANDIDATE_SQL).replace("FOR UPDATE OF t, j SKIP LOCKED", "FOR UPDATE OF t, j"))
 
 
 def _claim(db: Session, worker_id: str, task_id: uuid.UUID | None) -> Task | None:
@@ -240,7 +269,7 @@ def _claim(db: Session, worker_id: str, task_id: uuid.UUID | None) -> Task | Non
     the last free slot of the same job; the running count is re-read after the
     lock is held (READ COMMITTED gives each statement a fresh snapshot)."""
     lease = get_settings().job_lease_seconds
-    row = db.execute(_CANDIDATE_SQL, {"task_id": task_id}).first()
+    row = db.execute(_NAMED_SQL if task_id is not None else _CANDIDATE_SQL, {"task_id": task_id}).first()
     if row is None:
         db.rollback()
         return None
@@ -335,7 +364,7 @@ def fail_task(db: Session, task: Task, worker_id: str, error: str, *, retryable:
         delay = backoff_seconds(task.attempts)
         res = db.execute(update(Task).where(_owned(task.id, worker_id)).values(
             status="queued", worker_id=None, lease_expires_at=None, progress=0.0, error=error,
-            available_at=now() + timedelta(seconds=delay)))
+            dispatched_at=None, available_at=now() + timedelta(seconds=delay)))
         if not res.rowcount:
             db.rollback()
             return None
@@ -377,7 +406,7 @@ def _promote_assemble(db: Session, r: redis.Redis, job_id: uuid.UUID) -> bool:
     unfinished = exists().where(dep.job_id == job_id, dep.kind.in_(DEPENDENCY_KINDS), dep.status != "completed")
     row = db.execute(update(Task).where(Task.job_id == job_id, Task.kind == "assemble",
                                         Task.status == "pending", ~unfinished)
-                     .values(status="queued", available_at=now()).returning(Task.id)).first()
+                     .values(status="queued", available_at=now(), dispatched_at=None).returning(Task.id)).first()
     db.commit()
     if row is None:
         return False
@@ -393,7 +422,7 @@ def _recover(db: Session, task: Task, cond, why: str, requeued: list, dead: list
     if task.attempts < task.max_attempts:
         delay = backoff_seconds(task.attempts)
         res = db.execute(update(Task).where(cond).values(
-            status="queued", worker_id=None, lease_expires_at=None, progress=0.0,
+            status="queued", worker_id=None, lease_expires_at=None, progress=0.0, dispatched_at=None,
             available_at=now() + timedelta(seconds=delay), error=f"Worker {stale} {why}"))
         if res.rowcount:
             add_event(db, task.job_id, "task_requeued",

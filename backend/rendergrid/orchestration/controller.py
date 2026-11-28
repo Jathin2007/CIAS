@@ -109,6 +109,8 @@ class Controller:
             else:
                 self.missing_since.setdefault(cid, utcnow())
             outdated = bool(self.image_id and c.get("ImageID") and c["ImageID"] != self.image_id)
+            # Switching RG_QUEUE_MODE needs workers with different networks/credentials: replace them too.
+            outdated |= labels.get("com.rendergrid.dispatch", "local") != self.s.queue_mode
             views.append(WorkerView(
                 container_id=cid, name=(c.get("Names") or ["/?"])[0].lstrip("/"), state=c["State"],
                 created_at=datetime.fromtimestamp(c["Created"], UTC), heartbeat=heartbeats.get(cid[:12]),

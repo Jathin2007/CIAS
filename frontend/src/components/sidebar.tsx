@@ -173,7 +173,7 @@ export function Sidebar() {
         </div>
         <div className="mt-4 flex items-center gap-2 border-t border-line px-3 pt-4 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          Phase 5A · v0.5.0
+          Phase 5B · v0.6.0
         </div>
       </aside>
     </>

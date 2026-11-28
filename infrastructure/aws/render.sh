@@ -8,6 +8,6 @@ ACCOUNT_ID=$(aws sts get-caller-identity --profile "${AWS_PROFILE:-rendergrid}" 
 BUCKET="${RG_S3_BUCKET:?set RG_S3_BUCKET in .env}"
 mkdir -p rendered
 for t in *.json.tmpl; do
-  sed -e "s/\${ACCOUNT_ID}/$ACCOUNT_ID/g" -e "s/\${BUCKET}/$BUCKET/g" "$t" > "rendered/${t%.tmpl}"
+  sed -e "s/\${ACCOUNT_ID}/$ACCOUNT_ID/g" -e "s/\${BUCKET}/$BUCKET/g" -e "s/\${REGION}/${AWS_REGION:-ap-southeast-2}/g" -e "s/\${BUDGET_EMAIL}/${BUDGET_EMAIL:-}/g" "$t" > "rendered/${t%.tmpl}"
 done
 ls rendered

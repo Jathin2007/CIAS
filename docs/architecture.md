@@ -1,6 +1,6 @@
 # RenderGrid AI — Architecture
 
-Status: Phases 1–4 and 5A (hybrid S3 storage) implemented. Later phases are described as plans and labelled as such.
+Status: Phases 1–4, 5A (hybrid S3 storage) and 5B (SQS dispatch) implemented. Later phases are described as plans and labelled as such.
 
 ## 1. Context and constraints
 
@@ -287,6 +287,44 @@ bucket stays private: an unsigned URL returns 403.
 - presigned *uploads* from the browser (needs a bucket CORS rule, which requires approval)
 - SQS task distribution (Phase 5B)
 - AWS Budgets alerts
+
+### ADR-12: SQS carries tickets; Postgres keeps the schedule (Phase 5B)
+
+**Problem.** SQS Standard queues deliver at least once, in no particular order, and have no
+priority. The scheduler needs priority, earliest-deadline-first ordering and per-job parallelism
+caps. If the whole backlog were pushed into SQS, those guarantees would be lost.
+
+**Decision.** Postgres remains the scheduler. The `cloud-agent` dispatcher sends a message only for
+tasks that are next in line, in scheduler order and within each job's cap. It sends only as many as
+there are free worker slots, plus one. SQS therefore never holds a backlog; it holds work tickets,
+which is what it guarantees well.
+
+Workers (SQS mode, with the consume-only role):
+1. Long-poll for 20 s.
+2. Atomically claim the named task. The claim waits for row locks.
+3. Extend the message's visibility every ~20 s while working.
+4. Delete the message once Postgres has recorded the outcome.
+
+| Situation | What happens |
+|---|---|
+| Duplicate or stale message | Claim fails because the task is running, done or gone → acknowledge, do no work |
+| Task not runnable (paused, in backoff, job at its cap) | Acknowledge and clear `dispatched_at`; the dispatcher re-sends when it becomes runnable |
+| Worker dies | The controller releases the task immediately → the dispatcher re-sends; the orphaned message reappears after visibility and is acknowledged as a duplicate |
+| Invalid message body | Released, not deleted → SQS moves it to the DLQ after 3 receives; the UI can redrive or delete it |
+| Message lost or deleted while its task is still queued | Re-dispatched after 5 minutes (`sqs_redispatch_after_seconds`) |
+
+**Measured on real SQS:**
+- An 8-second segmented job used exactly 6 send and 6 delete calls for its 6 tasks. Before the
+  named-claim fix it used 14 sends.
+- A worker killed mid-segment: the job still completed with 720/720 frames, and the orphaned message
+  reappeared 54 s later and was acknowledged as a duplicate.
+- A poison message reached the DLQ in 19 s.
+
+**Cost guard.** Every SQS call is counted per day (shown in the UI):
+- An idle worker makes about 3 requests a minute.
+- Queue statistics are cached for 15 s.
+
+Both are well under the free tier of 1M requests a month.
 
 ## 4. Data model
 

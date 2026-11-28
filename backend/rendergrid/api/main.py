@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from rendergrid import __version__
-from rendergrid.api.routes import ai, cluster, jobs, media, storage, system, workflows
+from rendergrid.api.routes import ai, cluster, jobs, media, queue, storage, system, workflows
 from rendergrid.config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -37,3 +37,4 @@ app.include_router(cluster.router, prefix="/api/v1")
 app.include_router(workflows.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1")
 app.include_router(storage.router, prefix="/api/v1")
+app.include_router(queue.router, prefix="/api/v1")

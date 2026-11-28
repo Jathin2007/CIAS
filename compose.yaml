@@ -16,6 +16,10 @@ x-python-env: &python-env
   RG_AWS_REGION: ${AWS_REGION:-ap-southeast-2}
   RG_S3_BUCKET: ${RG_S3_BUCKET:-}
   RG_S3_PREFIX: ${RG_S3_PREFIX:-app/}
+  RG_QUEUE_MODE: ${RG_QUEUE_MODE:-local}
+  RG_SQS_TASK_QUEUE_URL: ${RG_SQS_TASK_QUEUE_URL:-}
+  RG_SQS_DLQ_URL: ${RG_SQS_DLQ_URL:-}
+  RG_AWS_BROKER_URL: http://aws-broker:8090
   TMPDIR: /data/tmp
 
 services:
@@ -120,6 +124,8 @@ services:
     environment:
       <<: *python-env
       RG_DOCKER_URL: http://docker-proxy:2375
+      # Passed into SQS-mode workers only (consume-only role); the controller itself never calls AWS.
+      RG_AWS_WORKER_BROKER_TOKEN: ${RG_AWS_WORKER_BROKER_TOKEN:-}
       RG_WORKER_IMAGE: rendergrid/python:dev
       RG_WORKER_NETWORK: rendergrid_rg-data
       RG_MEDIA_VOLUME: rendergrid_rg-media
@@ -167,8 +173,13 @@ services:
       RG_AWS_REGION: ${AWS_REGION:-ap-southeast-2}
       RG_AWS_APP_ROLE_ARN: ${RG_AWS_APP_ROLE_ARN:-}
       RG_AWS_BROKER_TOKEN: ${RG_AWS_BROKER_TOKEN:-}
+      RG_AWS_WORKER_ROLE_ARN: ${RG_AWS_WORKER_ROLE_ARN:-}
+      RG_AWS_WORKER_BROKER_TOKEN: ${RG_AWS_WORKER_BROKER_TOKEN:-}
     volumes:
       - ${HOME}/.aws:/home/rendergrid/.aws:ro
+      # The `aws login` session refreshes its short-lived tokens by rewriting this cache, exactly as the
+      # AWS CLI does. Only this directory is writable; ~/.aws/config stays read-only.
+      - ${HOME}/.aws/login:/home/rendergrid/.aws/login
     networks: [rg-cloud, rg-edge]   # rg-edge only for outbound HTTPS to AWS STS
     read_only: true
     tmpfs: ["/tmp"]
@@ -177,11 +188,12 @@ services:
     labels: { com.rendergrid.role: aws-broker }
     restart: unless-stopped
 
-  # Uploads new uploads/outputs to S3 with checksum verification; retries; recovers crashes.
-  storage-sync:
+  # S3 sync (checksum-verified uploads, retries, crash recovery) and SQS dispatch
+  # (next-in-line tasks only, in the scheduler's order) with the app role's credentials.
+  cloud-agent:
     profiles: [aws]
     image: rendergrid/python:dev
-    command: ["python", "-m", "rendergrid.cloud.sync"]
+    command: ["python", "-m", "rendergrid.cloud.agent"]
     environment:
       <<: *python-env
       RG_AWS_BROKER_TOKEN: ${RG_AWS_BROKER_TOKEN:-}
@@ -195,11 +207,11 @@ services:
     tmpfs: ["/tmp"]
     mem_limit: 256m
     cpus: 0.5
-    labels: { com.rendergrid.role: storage-sync }
+    labels: { com.rendergrid.role: cloud-agent }
     restart: unless-stopped
 
 networks:
-  rg-cloud:            # broker ↔ api / storage-sync only
+  rg-cloud:            # broker ↔ api / cloud-agent (and SQS-mode workers) only
     internal: true
   rg-data:
     internal: true

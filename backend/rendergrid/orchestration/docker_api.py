@@ -35,8 +35,12 @@ COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 # Environment variables a worker container receives (copied from the controller's own env).
 WORKER_ENV_ALLOWLIST = (
     "RG_DATABASE_URL", "RG_REDIS_URL", "RG_MEDIA_ROOT", "RG_FFMPEG_THREADS",
-    "RG_JOB_TIMEOUT_SECONDS", "RG_MAX_UPLOAD_MB", "TMPDIR", "RG_STORAGE_MODE",
-)  # never AWS settings or tokens: workers have no internet and no cloud access
+    "RG_JOB_TIMEOUT_SECONDS", "RG_MAX_UPLOAD_MB", "TMPDIR", "RG_STORAGE_MODE", "RG_QUEUE_MODE",
+)  # in local mode workers get no AWS settings at all (and have no internet)
+# SQS mode only: what a worker needs to consume the task queue. The worker token maps to the
+# consume-only role rendergrid-worker in the broker; the app token is never given to workers.
+WORKER_SQS_ENV = ("RG_SQS_TASK_QUEUE_URL", "RG_AWS_REGION", "RG_AWS_BROKER_URL")
+DISPATCH_LABEL = "com.rendergrid.dispatch"
 _ID = re.compile(r"^[a-f0-9]{12,64}$")
 
 
@@ -60,8 +64,14 @@ def is_rendergrid(labels: dict | None) -> bool:
 
 def worker_template(name_suffix: str) -> dict:
     s = get_settings()
+    sqs = s.queue_mode == "sqs"
     env = [f"{k}={os.environ[k]}" for k in WORKER_ENV_ALLOWLIST if k in os.environ]
     env += ["PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1"]
+    if sqs:
+        env += [f"{k}={os.environ[k]}" for k in WORKER_SQS_ENV if k in os.environ]
+        if os.environ.get("RG_AWS_WORKER_BROKER_TOKEN"):
+            env.append(f"RG_AWS_BROKER_TOKEN={os.environ['RG_AWS_WORKER_BROKER_TOKEN']}")
+    networks = [s.worker_network] + ([s.worker_cloud_network, s.worker_egress_network] if sqs else [])
     return {
         "Image": s.worker_image,
         "Cmd": ["python", "-m", "rendergrid.worker"],
@@ -70,7 +80,7 @@ def worker_template(name_suffix: str) -> dict:
         # The image was built by compose and carries com.docker.compose.* labels, which
         # containers inherit. Blank them so compose never treats a managed worker as one
         # of its own service containers (e.g. as an `api` replica or an orphan to remove).
-        "Labels": dict(WORKER_LABELS, **{"com.rendergrid.worker-id": name_suffix,
+        "Labels": dict(WORKER_LABELS, **{"com.rendergrid.worker-id": name_suffix, DISPATCH_LABEL: s.queue_mode,
                                          COMPOSE_PROJECT_LABEL: "", "com.docker.compose.service": "",
                                          "com.docker.compose.version": ""}),
         "StopSignal": "SIGTERM",
@@ -89,6 +99,8 @@ def worker_template(name_suffix: str) -> dict:
             "RestartPolicy": {"Name": "no"},  # the controller decides about replacement
             "LogConfig": {"Type": "json-file", "Config": {"max-size": "5m", "max-file": "2"}},
         },
+        # Local mode: internal network only (no internet). SQS mode: + broker network + egress to AWS.
+        "NetworkingConfig": {"EndpointsConfig": {n: {} for n in networks}},
     }
 
 

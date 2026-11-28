@@ -30,16 +30,28 @@ and `docs/implementation-checklist.md` for what is done vs planned.
 
 ## AWS (hybrid cloud mode, Phase 5A+) — non-negotiables
 
-- Two modes, chosen by `RG_STORAGE_MODE` in `.env`: `local` (default; Docker volume only, works
-  offline, no AWS code path runs) and `s3` (hybrid: volume for FFmpeg + private versioned S3 bucket).
-  Start/stop with `scripts/start.sh` / `scripts/stop.sh`; they add `--profile aws` when needed.
+- Two independent switches in `.env`, both defaulting to local/offline:
+  `RG_STORAGE_MODE=local|s3` (volume only | volume + private versioned S3) and
+  `RG_QUEUE_MODE=local|sqs` (Postgres + Redis doorbell | Amazon SQS task queue + DLQ).
+  `scripts/start.sh` adds `--profile aws` (aws-broker, cloud-agent) when either is on.
 - **Credentials:** never hardcode, never put AWS keys or session tokens in `.env`, files, logs, the
-  frontend or prompts. Only the `aws-broker` container sees the owner's `aws login` session (`~/.aws`
-  mounted read-only). It assumes the least-privilege role `rendergrid-app` and serves 1-hour credentials
-  to `api` and `storage-sync` (bearer token `RG_AWS_BROKER_TOKEN`, a random shared secret). Workers and
-  the controller have no AWS settings and no internet.
-- **The app role** may only read/write objects under `app/` in the bucket and read bucket settings. It
-  cannot list other prefixes, delete versions, change policies or touch IAM (verified live, 13/13).
+  frontend or prompts. Only the `aws-broker` container sees the owner's `aws login` session: `~/.aws`
+  is mounted read-only, except `~/.aws/login` (the session cache), which must be writable because the
+  session refreshes its 15-minute tokens by rewriting it (read-only broke hybrid mode at the first
+  refresh). The broker hands out 1-hour role credentials by bearer token: `RG_AWS_BROKER_TOKEN` →
+  `rendergrid-app` (api, cloud-agent); `RG_AWS_WORKER_BROKER_TOKEN` → `rendergrid-worker` (SQS-mode
+  workers only; consume the task queue, nothing else). In local queue mode workers have no AWS
+  settings and no internet.
+- **The app role** may only read/write objects under `app/`, read bucket settings, send to the task
+  queue and inspect/redrive the DLQ (verified live). **The worker role** may only receive, extend and
+  delete task-queue messages (verified live: no send, no DLQ, no purge, no S3).
+- **SQS mode:** Postgres still schedules. `cloud/dispatch.py` sends only next-in-line tasks (priority →
+  EDF → age, within caps, up to free worker slots + 1) — never a backlog, because SQS has no priority.
+  Workers long-poll 20 s, claim the *named* task (`_NAMED_SQL`: waits for locks, never SKIP LOCKED —
+  skipping caused false "not ready" re-sends), extend visibility every ~20 s, delete after Postgres
+  records the outcome. Duplicates and stale messages are acknowledged without work; invalid bodies are
+  released until SQS dead-letters them (3 receives). Queue stats are cached 15 s; SQS calls are counted
+  per day in Redis (`rg:sqs:calls:*`) — keep idle request rates well under the 1M/month free tier.
 - **No billable infrastructure without explicit approval.** No EC2, ECS/Fargate, RDS, NAT gateways or
   load balancers. IAM changes, bucket settings and `terraform apply` need the user's explicit OK first.
   Use tiny test files. Do not upgrade the AWS Free plan.
@@ -61,7 +73,7 @@ backend/            FastAPI app + worker (one image: rendergrid/python:dev)
     orchestration/  controller (autoscale, health, metrics, rolling updates), policy.py (pure decisions), docker_api.py
     ai/             Ollama client (1 slot, audit), context (facts + untrusted data), copilot, diagnose, workflow_gen
     services/workflows.py   workflow DAG schema, validator, request cross-check, estimator, runner
-    cloud/          object_store (local | S3), sync service, credential broker + client
+    cloud/          object_store (local | S3), sync, queues (local | SQS), dispatch, agent, broker
 infrastructure/     aws/ policy templates · terraform/ equivalent IaC (not yet applied by Terraform)
     models.py       SQLAlchemy models; migrations in backend/alembic/versions
   tests/            pytest — runs against real Postgres/Redis/FFmpeg in the api container

@@ -175,6 +175,9 @@ class Task(Base):
     output_path: Mapped[str | None] = mapped_column(String(512))
     output_bytes: Mapped[int | None] = mapped_column(BigInteger)
     output_frames: Mapped[int | None] = mapped_column(Integer)
+    # SQS mode: when the dispatcher sent this queued task to SQS (NULL = not dispatched yet).
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sqs_message_id: Mapped[str | None] = mapped_column(String(128))
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

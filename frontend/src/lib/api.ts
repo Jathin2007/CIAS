@@ -636,3 +636,44 @@ export const cloud = {
     post<{ restored_from: string; new_version: string }>(`/storage/assets/${id}/versions/${encodeURIComponent(vid)}/restore`),
   link: (id: string) => request<{ source: "s3-presigned" | "api"; url: string; expires_at: string | null }>(`/media/${id}/link`),
 };
+
+// ---- Phase 5B: task dispatch (local vs Amazon SQS) ----------------------------------------------
+
+export interface QueueStats {
+  name: string;
+  visible: number;
+  in_flight: number;
+  delayed: number;
+  visibility_timeout_s: number;
+  retention_s: number;
+  long_poll_s: number;
+  encrypted: boolean;
+  max_receive_count: number | null;
+}
+
+export interface QueueStatus {
+  mode: "local" | "sqs";
+  semantics: { aspect: string; local: string; sqs: string }[];
+  dispatched_not_claimed?: number;
+  requests_per_day?: Record<string, Record<string, number>>;
+  free_tier_note?: string;
+  queues?: { tasks: QueueStats; dlq?: QueueStats };
+  error?: string;
+}
+
+export interface DeadLetter {
+  message_id: string;
+  body: string;
+  valid_task: boolean;
+  receive_count: number;
+  sent_at: string;
+}
+
+export const dispatchApi = {
+  status: () => request<QueueStatus>("/queue/status"),
+  dlq: () => request<{ messages: DeadLetter[] }>("/queue/dlq"),
+  redrive: (id: string) => request<{ new_message_id: string }>(`/queue/dlq/${encodeURIComponent(id)}/redrive`, { method: "POST" }),
+  remove: (id: string) => request<{ deleted: string }>(`/queue/dlq/${encodeURIComponent(id)}/delete`, { method: "POST" }),
+  roundTrip: () => request<{ ok: boolean; send_ms?: number; receive_ms?: number; delete_ms?: number; error?: string; queue?: string }>("/queue/diagnostics/round-trip", { method: "POST" }),
+  poison: () => request<{ message_id: string }>("/queue/test/poison", { method: "POST" }),
+};

@@ -55,10 +55,27 @@ class Settings(BaseSettings):
     aws_session_seconds: int = 3600
     storage_sync_interval_seconds: float = 3.0
 
+    # ---- Task dispatch mode (Phase 5B) ----
+    # local: Postgres scheduler + Redis doorbell (offline).
+    # sqs:   Postgres still decides order/caps; a dispatcher sends next-in-line task IDs to an SQS
+    #        Standard queue; workers long-poll it, extend visibility while busy, delete when done.
+    queue_mode: str = "local"
+    sqs_task_queue_url: str = ""
+    sqs_dlq_url: str = ""
+    sqs_visibility_seconds: int = 60
+    sqs_wait_seconds: int = 20
+    sqs_dispatch_lookahead: int = 1          # extra messages beyond free worker slots
+    sqs_redispatch_after_seconds: int = 300  # a queued task whose message vanished is re-sent
+    # Broker only: second token → second, consume-only role for workers.
+    aws_worker_role_arn: str = ""
+    aws_worker_broker_token: str = ""
+
     # ---- Phase 3 controller (only the controller service uses these) ----
     docker_url: str = "http://docker-proxy:2375"  # allowlisting socket proxy, never the raw socket
     worker_image: str = "rendergrid/python:dev"
     worker_network: str = "rendergrid_rg-data"
+    worker_cloud_network: str = "rendergrid_rg-cloud"   # SQS mode only (broker)
+    worker_egress_network: str = "rendergrid_rg-edge"   # SQS mode only (HTTPS to AWS)
     media_volume: str = "rendergrid_rg-media"
     worker_memory_bytes: int = 1024 ** 3
     worker_nano_cpus: int = 2_000_000_000

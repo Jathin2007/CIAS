@@ -12,14 +12,17 @@ while IFS= read -r line; do
   key="${line%%=*}"
   [[ "$line" =~ ^[A-Z_]+= ]] && ! grep -q "^${key}=" .env && echo "$line" >> .env
 done < .env.example
-if grep -q '^RG_AWS_BROKER_TOKEN=$' .env; then
-  sed -i '' "s/^RG_AWS_BROKER_TOKEN=$/RG_AWS_BROKER_TOKEN=$(openssl rand -hex 24)/" .env
-fi
-MODE=$(grep -E '^RG_STORAGE_MODE=' .env | cut -d= -f2)
+for tok in RG_AWS_BROKER_TOKEN RG_AWS_WORKER_BROKER_TOKEN; do
+  if grep -qE "^${tok}=[[:space:]]*(#.*)?$" .env; then
+    sed -i '' -E "s/^${tok}=.*$/${tok}=$(openssl rand -hex 24)/" .env
+  fi
+done
+MODE=$(grep -E '^RG_STORAGE_MODE=' .env | cut -d= -f2 | awk '{print $1}')
+QMODE=$(grep -E '^RG_QUEUE_MODE=' .env | cut -d= -f2 | awk '{print $1}')
 PROFILE_ARGS=()
-if [[ "$MODE" == "s3" ]]; then
+if [[ "$MODE" == "s3" || "$QMODE" == "sqs" ]]; then
   PROFILE_ARGS=(--profile aws)
-  echo "Hybrid cloud mode: S3 bucket $(grep -E '^RG_S3_BUCKET=' .env | cut -d= -f2) via the credential broker."
+  echo "Hybrid cloud mode: storage=$MODE, dispatch=$QMODE (credentials via the broker)."
   aws sts get-caller-identity --profile "$(grep -E '^AWS_PROFILE=' .env | cut -d= -f2)" >/dev/null 2>&1 \
     || echo "WARNING: your AWS session looks expired; run: aws login --profile rendergrid"
 else

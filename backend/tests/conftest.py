@@ -19,7 +19,9 @@ os.environ["RG_MEDIA_ROOT"] = _media
 os.environ["TMPDIR"] = tempfile.gettempdir()
 # Tests never depend on how the app is being run: local mode, no AWS settings or broker secret.
 os.environ["RG_STORAGE_MODE"] = "local"
-for _k in ("RG_AWS_BROKER_TOKEN", "RG_S3_BUCKET", "RG_AWS_APP_ROLE_ARN"):
+os.environ["RG_QUEUE_MODE"] = "local"
+for _k in ("RG_AWS_BROKER_TOKEN", "RG_S3_BUCKET", "RG_AWS_APP_ROLE_ARN", "RG_AWS_WORKER_BROKER_TOKEN",
+           "RG_SQS_TASK_QUEUE_URL", "RG_SQS_DLQ_URL"):
     os.environ.pop(_k, None)
 
 import psycopg  # noqa: E402

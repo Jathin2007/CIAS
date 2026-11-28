@@ -8,9 +8,10 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: Phase 5A (hybrid cloud storage).** Optional hybrid mode keeps every upload and output in a
-> private, versioned Amazon S3 bucket (checksummed, presigned downloads, version recovery) through a
-> least-privilege role and an isolated credential broker; local mode still works fully offline.
+> **Status: Phase 5B (hybrid cloud).** Optional hybrid mode keeps every upload and output in a
+> private, versioned Amazon S3 bucket and can dispatch tasks through Amazon SQS with a dead-letter
+> queue, using least-privilege roles and an isolated credential broker; local mode still works fully
+> offline.
 > Phase 4 added a local AI Copilot (Ollama), natural-language workflows and AI job diagnosis.
 > Phase 3: A controller now scales 1–3 worker containers
 > to measured demand, replaces crashed or silent workers, drains idle ones, and schedules work by
