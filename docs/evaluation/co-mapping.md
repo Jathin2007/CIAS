@@ -100,10 +100,10 @@ The acceptance criteria (AC 1–15) are the specification's; their latest live r
 
 | | |
 |---|---|
-| **Built** | A local Ollama Copilot grounded in live infrastructure data, with untrusted text fenced off as data. Workflows are generated from natural language, validated and cross-checked against the request. The model only proposes actions; the backend validates them and a human approves. Job diagnosis is checked against the evidence. |
-| **Code** | `ai/` and `services/workflows.py` |
+| **Built** | A local Ollama Copilot grounded in live infrastructure data, with untrusted text fenced off as data. Workflows are generated from natural language, validated and cross-checked against the request. The model only proposes actions; the backend validates them and a human approves. Job diagnosis is checked against the evidence. **Phase 6:** local Whisper transcription as distributed jobs, burned-in subtitles, and transcript Q&A whose citations are verified. |
+| **Code** | `ai/`, `services/workflows.py`, `speech/` |
 | **Evidence** | AC 10, AC 11, AC 12 (processing works with the AI unavailable); [phase-4-report.md](../phase-4-report.md) |
-| **Demo** | AI Copilot: ask about the cluster. Workflows: draft, then open in the builder. |
+| **Demo** | AI Copilot: ask about the cluster. Workflows: draft, then open in the builder. AI Workspace: transcribe the spoken sample, ask a question, burn subtitles. |
 
 ## Official course outcomes (to fill in)
 

@@ -53,12 +53,37 @@ class ThumbnailParams(BaseModel):
     width: Literal[320, 640, 1280] = 640
 
 
-JobType = Literal["compress", "trim", "extract_audio", "thumbnail"]
+# Whisper language codes offered for transcription ("auto" lets the model detect it).
+SpeechLanguage = Literal["auto", "en", "hi", "te", "ta", "kn", "ml", "mr", "bn", "gu", "ur", "es", "fr", "de",
+                         "ja", "zh", "ar"]
+
+
+class TranscribeParams(BaseModel):
+    """Speech to text with the local Whisper model; writes a transcript plus SRT/VTT files."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: SpeechLanguage = "auto"
+
+
+class SubtitleParams(BaseModel):
+    """Burn subtitles into the video (re-encoded). Reuses an existing transcript of the same file."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: SpeechLanguage = "auto"
+    font_size: Literal[16, 20, 24, 28] = 20
+    crf: int = Field(23, ge=18, le=36)
+
+
+JobType = Literal["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles"]
 PARAMS_BY_TYPE: dict[str, type[BaseModel]] = {
     "compress": CompressParams, "trim": TrimParams, "extract_audio": AudioParams, "thumbnail": ThumbnailParams,
+    "transcribe": TranscribeParams, "subtitles": SubtitleParams,
 }
 # What each job type consumes and produces (used by workflow validation too).
-OUTPUT_KIND = {"compress": "video", "trim": "video", "extract_audio": "audio", "thumbnail": "image"}
+OUTPUT_KIND = {"compress": "video", "trim": "video", "extract_audio": "audio", "thumbnail": "image",
+               "transcribe": "text", "subtitles": "video"}
 
 Strategy = Literal["single", "segmented"]
 Mode = Literal["economy", "balanced", "turbo"]

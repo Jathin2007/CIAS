@@ -13,6 +13,8 @@ export const OP_LABEL: Record<string, string> = {
   trim: "Trim",
   extract_audio: "Extract audio",
   thumbnail: "Thumbnail",
+  transcribe: "Transcribe speech",
+  subtitles: "Burn subtitles",
   unsupported: "Not supported",
 };
 

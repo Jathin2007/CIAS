@@ -8,3 +8,12 @@ pydantic-settings==2.16.3
 python-multipart==0.0.34
 httpx==0.28.1
 boto3[crt]==1.44.13
+# Phase 6: local speech-to-text (Whisper via CTranslate2, CPU int8). Pinned; every pin was public
+# for at least two weeks when added and passed pip-audit.
+faster-whisper==1.2.1
+ctranslate2==4.9.0
+onnxruntime==1.32.0
+av==19.0.2
+tokenizers==0.23.3
+numpy==2.5.5
+huggingface-hub==2.4.0

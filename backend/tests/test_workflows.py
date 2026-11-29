@@ -61,19 +61,20 @@ def test_type_and_range_errors(client, db, sample_video, tmp_path):
 def test_unsupported_operations_are_reported_not_faked(client, db, sample_video):
     a = asset(db, upload(client, sample_video))
     w = wf.WorkflowIn.model_validate({"steps": [
-        {"id": "s1", "op": "unsupported", "requested": "generate subtitles", "params": {}},
+        {"id": "s1", "op": "unsupported", "requested": "add a watermark", "params": {}},
         {"id": "s2", "op": "compress", "input": "s1", "params": {}}]})
     v = wf.validate(w, a)
-    assert "Phase 6" in msgs(v) and "produces no usable output" in msgs(v)
+    assert "Watermarking is planned but not implemented" in msgs(v) and "produces no usable output" in msgs(v)
 
 
 def test_cross_check_catches_misread_requests(client, db, sample_video):
     w = W(S("s1", "compress", crf=30), S("s2", "thumbnail", "s1", at_s=1))
     warnings = " | ".join(i.message for i in wf.cross_check(
-        w, "Convert this video to 720p, compress it and generate subtitles using minimum computing resources"))
+        w, "Convert this video to 720p, compress it, translate it and generate subtitles using minimum computing resources"))
     assert "720p" in warnings                     # resize missing
     assert "thumbnail" in warnings                # thumbnail nobody asked for
-    assert "Phase 6" in warnings                  # subtitles silently dropped
+    assert "no subtitles step" in warnings        # subtitles (supported since Phase 6) left out
+    assert "Translating speech" in warnings       # translation (still unsupported) silently dropped
     assert "minimum resources" in warnings        # mode not economy
 
 

@@ -20,7 +20,7 @@ export default function CostsPage() {
   return (
     <>
       <PageHeader
-        index="10 — Cost Estimator"
+        index="13 — Cost Estimator"
         title="What this would cost — hypothetically"
         lede="Measured usage multiplied by prices you enter in Settings. It is an estimate for planning and comparison, never a bill; your provider's billing console is the only source of actual charges."
         actions={

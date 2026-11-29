@@ -24,7 +24,13 @@ uses real data. If anything fails live, the fallbacks at the end use recorded ev
    ./scripts/create-admin.sh viewer1 viewer
    ```
 
-   Then prepare the sample videos. This runs preflight, starts the stack, generates the samples in
+   Fetch the speech model once, with internet (about 148 MB, verified):
+
+   ```bash
+   ./scripts/fetch-model.sh
+   ```
+
+   Then prepare the sample videos, including the spoken `demo-speech-en.mp4`. This runs preflight, starts the stack, generates the samples in
    `./samples` and runs the smoke test:
 
    ```bash
@@ -62,6 +68,7 @@ uses real data. If anything fails live, the fallbacks at the end use recorded ev
 | 7:00 | **Benchmark Lab** → open the latest run | "Measured on this machine: with a fast preset, splitting doesn't pay; with a heavy encode it does." Quote the numbers from [experiments.md](experiments.md). Export the HTML report. |
 | 8:30 | **AI Copilot** → "How many workers are active and what is queued?" | "A local 3-billion-parameter model sees the real cluster state. Numbers it states are checked against the data, and it can only *propose* changes. I approve them, and the backend validates them first." |
 | 10:00 | **Workflows** → "Cut the first 5 seconds, make it 480p, save a thumbnail at 2 seconds" → *Edit in builder* | "The model drafts it, the backend validates every step, and here I can change it by hand. It is checked again before it can run." Run it. |
+| 11:00 | **AI Workspace** → `samples/demo-speech-en.mp4` → *Transcribe*, then ask "How much memory does each worker have?", then *Burn subtitles into a copy* | "Whisper runs on a worker, offline: about 31 seconds of speech in about 4. The answer cites the moments it used, and each citation is checked against the transcript; then the subtitles are burned into a copy." |
 | 11:30 | **Viewer profile** → try to cancel a job | "Roles: a viewer is refused." Then on the **Security & Audit** page: "and the refusal is in the audit log, with who, what and when." |
 | 12:30 | **Reports** → 7 days | "Everything is counted from records: jobs, retries, scale events, AI latency, lab results." Download the HTML. |
 | 13:30 | **Settings / Cost Estimator** | "Costs are hypothetical: measured usage times prices I enter. RenderGrid ships with no prices." |

@@ -16,6 +16,20 @@ gen() { # name size seconds
 echo "Sample videos:"
 gen demo-720p-20s.mp4 1280x720 20
 gen demo-1080p-30s.mp4 1920x1080 30
+# A spoken sample for the AI Workspace (macOS text-to-speech; synthetic, but real speech for Whisper).
+if [[ ! -f samples/demo-speech-en.mp4 ]] && command -v say >/dev/null; then
+  tmp="$(mktemp -d)"
+  say -v Samantha -o "$tmp/talk.aiff" "Welcome to RenderGrid. This platform processes video on one laptop. \
+A controller watches demand and starts up to three worker containers when jobs arrive. \
+Each worker is an unprivileged container with one gigabyte of memory and two processors. \
+If a worker crashes, its task is released within five seconds and another worker finishes it. \
+Videos can be stored in a private S3 bucket, and tasks can travel through an SQS queue. \
+Subtitles like these are produced by the Whisper model running locally, so nothing leaves this machine."
+  ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -i "$tmp/talk.aiff" -shortest \
+    -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -c:a aac -b:a 128k samples/demo-speech-en.mp4
+  rm -rf "$tmp"
+  echo "  generated samples/demo-speech-en.mp4 ($(du -h samples/demo-speech-en.mp4 | cut -f1))"
+fi
 if [[ -f .api-token ]]; then
   ./scripts/smoke-test.sh samples/demo-720p-20s.mp4
 else

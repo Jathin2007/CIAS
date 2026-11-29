@@ -143,8 +143,15 @@ Platform (done, v0.9.0 — see docs/phase-5-platform-report.md):
 
 Phase 5 is complete.
 
-## Phase 6 — Optional AI media
-- [ ] Whisper transcription, subtitles, summaries, chapters, transcript Q&A, highlights, scene detection
+## Phase 6 — Optional AI media (done, v1.1.0 — see docs/phase-6-report.md)
+- [x] Local Whisper transcription (faster-whisper, base multilingual, CPU int8) as `transcribe` jobs on workers
+- [x] Model fetched once with owner approval: pinned revision, published SHA-256 verified, read-only volume, offline after
+- [x] Subtitle files (SRT, VTT, TXT, JSON) with markup neutralised; burned-in subtitles as `subtitles` jobs (reuses transcripts)
+- [x] Summaries and chapters; transcript Q&A with every citation verified against the transcript
+- [x] Quality signals and guards: hallucination filters, low-confidence flag, bounded fallback and time cap
+- [x] AI Workspace page; `transcribe` and `subtitles` in workflows, the builder and Copilot drafting
+- [x] Measured: English 30.8 s in 4.3 s (0.14× real time); Hindi detected but wrong script → flagged (base model limit)
+- [ ] Highlight extraction, scene detection, predictive scheduling — deliberately not built (could not be made accurate enough)
 
 ## Phase 7 — Evaluation preparation (done, v1.0.0)
 - [x] Complete integration testing: `scripts/acceptance.sh` checks the 15 acceptance criteria live and writes

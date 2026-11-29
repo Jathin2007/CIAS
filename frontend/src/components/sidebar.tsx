@@ -55,7 +55,7 @@ const SECTIONS: { title: string; items: Item[] }[] = [
       { label: "AI Copilot", href: "/copilot", icon: Bot },
       { label: "Workflows", href: "/workflows", icon: Workflow },
       { label: "Workflow Builder", href: "/workflows/builder", icon: PenLine },
-      { label: "AI Workspace", icon: Sparkles, phase: 6 },
+      { label: "AI Workspace", href: "/workspace", icon: Sparkles },
     ],
   },
   {
@@ -200,7 +200,7 @@ export function Sidebar() {
         <Account />
         <div className="mt-3 flex items-center gap-2 px-3 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          v1.0.0 · evaluation-ready
+          v1.1.0 · Phase 6
         </div>
       </aside>
     </>

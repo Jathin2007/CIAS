@@ -7,6 +7,7 @@ Segmented encoding (Phase 2) uses the *same* video arguments for every segment,
 so the independently encoded H.264 streams can be concatenated losslessly.
 """
 
+import re
 import queue
 import subprocess
 import threading
@@ -94,6 +95,25 @@ def build_thumbnail_cmd(src: Path, dest: Path, at_s: float, width: int, threads:
     return [
         *_base(threads), "-ss", f"{at_s:.3f}", "-i", str(src), "-map", "0:v:0", "-frames:v", "1",
         "-vf", f"scale='min(iw,{w})':-2", "-q:v", "3", "-update", "1", str(dest),
+    ]
+
+
+# Paths inside a filter expression are parsed by FFmpeg's filtergraph syntax, where ':' ',' '\\'
+# '[' ']' ';' and quotes are special. Only server-generated job paths ever get here; enforce that.
+_FILTER_SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
+
+
+def build_burn_subtitles_cmd(src: Path, srt: Path, dest: Path, font_size: int, crf: int, threads: int) -> list[str]:
+    """Re-encode the video with subtitles rendered by libass; audio is copied untouched."""
+    path = str(srt)
+    if not _FILTER_SAFE_PATH.match(path):
+        raise ValueError("subtitle path contains characters not allowed in a filter expression")
+    style = f"FontSize={int(font_size)},Outline=2,Shadow=0,MarginV=24"
+    return [
+        *_base(threads), "-i", str(src), "-map", "0:v:0", "-map", "0:a?",
+        "-vf", f"subtitles=filename={path}:force_style='{style}'",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", str(int(crf)), "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-movflags", "+faststart", str(dest),
     ]
 
 

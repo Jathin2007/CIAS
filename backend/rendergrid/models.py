@@ -31,8 +31,9 @@ HARD_MAX_WORKERS = 3  # never exceeded, whatever the policy says
 # pending: waiting on dependencies · queued: claimable (once available_at passes)
 # dead: exhausted retries or failed deterministically (dead-letter)
 TASK_STATUSES = ("pending", "queued", "running", "completed", "dead", "cancelled")
-TASK_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail")
-JOB_TYPES = ("compress", "trim", "extract_audio", "thumbnail")
+TASK_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail",
+              "transcribe", "subtitles")
+JOB_TYPES = ("compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles")
 WORKFLOW_STATUSES = ("running", "completed", "failed", "cancelled")
 STEP_STATUSES = ("waiting", "running", "completed", "failed", "cancelled")
 
@@ -482,3 +483,29 @@ class AppSetting(Base):
     value: Mapped[dict] = mapped_column(JSONB, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+# ---- Phase 6: speech --------------------------------------------------------------------------
+
+class Transcript(Base):
+    """What Whisper heard in a media file: timed segments, language, and the files written for it.
+    Produced by a `transcribe` or `subtitles` task; read by the AI Workspace and transcript Q&A."""
+
+    __tablename__ = "transcripts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), index=True)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("media_assets.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    language: Mapped[str] = mapped_column(String(8))
+    language_probability: Mapped[float] = mapped_column(Float)
+    requested_language: Mapped[str] = mapped_column(String(8), default="auto")
+    duration_s: Mapped[float] = mapped_column(Float)
+    model: Mapped[str] = mapped_column(String(32))
+    segments: Mapped[list] = mapped_column(JSONB, default=list)
+    text: Mapped[str] = mapped_column(Text, default="")
+    word_count: Mapped[int] = mapped_column(Integer, default=0)
+    processing_s: Mapped[float] = mapped_column(Float)        # measured; real-time factor = this / duration
+    quality: Mapped[dict] = mapped_column(JSONB, default=dict)  # mean log-prob, dropped segments, low-confidence flag
+    files_rel: Mapped[str] = mapped_column(String(512))       # job dir holding transcript.{json,srt,vtt}
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

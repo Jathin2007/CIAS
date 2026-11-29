@@ -37,6 +37,12 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # ---- Speech (Phase 6) ----
+    models_dir: Path = Path("/models")       # rg-models volume: read-only in workers and the API
+    whisper_model: str = "base"              # the model fetched by scripts/fetch-model.sh
+    whisper_beam_size: int = 2               # accuracy vs CPU time; measured in the Phase 6 report
+    max_transcribe_seconds: int = 1800       # longest input accepted for transcription
+
     # ---- Authentication (Phase 5) ----
     session_ttl_hours: int = 12            # absolute lifetime of a browser session
     session_idle_minutes: int = 120        # signed out after this long without a request
@@ -89,6 +95,7 @@ class Settings(BaseSettings):
     worker_cloud_network: str = "rendergrid_rg-cloud"   # SQS mode only (broker)
     worker_egress_network: str = "rendergrid_rg-edge"   # SQS mode only (HTTPS to AWS)
     media_volume: str = "rendergrid_rg-media"
+    models_volume: str = "rendergrid_rg-models"   # speech models, mounted read-only into workers
     worker_memory_bytes: int = 1024 ** 3
     worker_nano_cpus: int = 2_000_000_000
     controller_tick_seconds: float = 5.0

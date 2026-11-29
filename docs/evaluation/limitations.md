@@ -17,9 +17,13 @@ at the end.
   results are in [experiments.md](experiments.md).
 - **Variable-frame-rate sources** can only use single-pass encoding, because frame-exact
   segmentation needs a constant rate.
-- **Supported operations:** compress/resize, trim, extract audio and thumbnail. Merging,
-  watermarking, subtitles and streaming formats are reported as unsupported, not faked.
-  Transcription and subtitles are Phase 6 (optional, not built).
+- **Supported operations:** compress/resize, trim, extract audio, thumbnail, transcribe and
+  burned-in subtitles. Merging, watermarking, translation and streaming formats are reported as
+  unsupported, not faked.
+- **Speech recognition is reliable for English only.** The installed Whisper *base* model detected
+  Hindi correctly but wrote it in the wrong script. Non-English transcripts are flagged as low
+  confidence; Indian languages need a larger model (not installed). Test audio is synthetic
+  (macOS text-to-speech), so noisy real recordings will be less accurate.
 - **Workflows are trees.** Each step has exactly one input, so there is no multi-input merge.
 
 ## Reliability and operations

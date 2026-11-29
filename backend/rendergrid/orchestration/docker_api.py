@@ -94,7 +94,9 @@ def worker_template(name_suffix: str) -> dict:
             "SecurityOpt": ["no-new-privileges"],
             "ReadonlyRootfs": True,
             "Tmpfs": {"/tmp": "rw,noexec,nosuid,size=64m"},
-            "Mounts": [{"Type": "volume", "Source": s.media_volume, "Target": "/data"}],
+            "Mounts": [{"Type": "volume", "Source": s.media_volume, "Target": "/data"},
+                       # Speech models (Phase 6): read-only; workers never download anything.
+                       {"Type": "volume", "Source": s.models_volume, "Target": "/models", "ReadOnly": True}],
             "NetworkMode": s.worker_network,
             "RestartPolicy": {"Name": "no"},  # the controller decides about replacement
             "LogConfig": {"Type": "json-file", "Config": {"max-size": "5m", "max-file": "2"}},

@@ -11,7 +11,14 @@ import { ai, api, PRIORITY_LABEL, type Diagnosis, type JobDetail, type Media } f
 import { bytes, duration, elapsed, reduction, resolution, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
 
-const JOB_TITLE = { compress: "Compression", trim: "Trim", extract_audio: "Audio extraction", thumbnail: "Thumbnail" } as const;
+const JOB_TITLE = {
+  compress: "Compression",
+  trim: "Trim",
+  extract_audio: "Audio extraction",
+  thumbnail: "Thumbnail",
+  transcribe: "Transcription",
+  subtitles: "Subtitles",
+} as const;
 
 function DiagnosePanel({ jobId }: { jobId: string }) {
   const [d, setD] = useState<Diagnosis | null>(null);
@@ -222,6 +229,15 @@ export default function JobDetailPage() {
             </ErrorNote>
           )}
           {(j.status === "failed" || j.status === "cancelled" || j.tasks.some((t) => t.attempts > 1)) && <DiagnosePanel jobId={j.id} />}
+          {j.type === "transcribe" && j.status === "completed" && (
+            <p className="mt-4 border-l-2 border-sage bg-surface px-3 py-2 text-[13px]">
+              The transcript is ready.{" "}
+              <Link className="text-terracotta underline" href={`/workspace?job=${j.id}`}>
+                Open it in the AI Workspace
+              </Link>{" "}
+              to read it, download subtitles, summarise it or ask questions about it.
+            </p>
+          )}
 
           {j.tasks.length > 0 && (
             <Section

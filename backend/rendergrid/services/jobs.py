@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 ACTIVE_JOB = ("queued", "running")
 OPEN_TASK = ("pending", "queued", "running")
 DEPENDENCY_KINDS = ("video_segment", "audio")
-FINAL_KINDS = ("transcode", "assemble", "trim", "extract_audio", "thumbnail")  # completing one completes the job
+FINAL_KINDS = ("transcode", "assemble", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles")  # completing one completes the job
 
 
 PRIORITY_VALUE = {"low": 0, "normal": 1, "high": 2}
@@ -80,7 +80,8 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
     if payload.type != "compress":
         db.add(Task(job_id=job.id, kind=payload.type, seq=0, status="queued", weight=1.0,
                     max_attempts=settings.job_max_attempts))
-        summary = {"trim": "trim", "extract_audio": "audio extraction", "thumbnail": "thumbnail"}[payload.type]
+        summary = {"trim": "trim", "extract_audio": "audio extraction", "thumbnail": "thumbnail",
+                   "transcribe": "transcription (local Whisper)", "subtitles": "burned-in subtitles"}[payload.type]
     elif payload.strategy == "single":
         db.add(Task(job_id=job.id, kind="transcode", seq=0, status="queued", weight=1.0,
                     max_attempts=settings.job_max_attempts))
@@ -147,6 +148,15 @@ def check_input(job_type: str, params: dict, asset: MediaAsset) -> None:
         raise JobRejected(f"Thumbnail time {params['at_s']:g}s is beyond the input's {dur:.1f}s duration")
     if job_type == "extract_audio" and not asset.audio_codec:
         raise JobRejected("This video has no audio track to extract")
+    if job_type in ("transcribe", "subtitles"):
+        from rendergrid.config import get_settings as _s
+        from rendergrid.speech.catalog import installed
+        if not asset.audio_codec:
+            raise JobRejected("This video has no audio track, so there is no speech to transcribe")
+        if dur > _s().max_transcribe_seconds:
+            raise JobRejected(f"Transcription is limited to {_s().max_transcribe_seconds // 60} minutes per file")
+        if not installed(_s().models_dir, _s().whisper_model):
+            raise JobRejected("The speech model is not installed yet: run ./scripts/fetch-model.sh once (needs internet)")
 
 
 def dispatch_ready(db: Session, r: redis.Redis, job_id: uuid.UUID | None = None) -> int:

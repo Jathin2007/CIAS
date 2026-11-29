@@ -47,7 +47,8 @@ def test_worker_template_is_hardened(monkeypatch):
     assert "no-new-privileges" in hc["SecurityOpt"] and hc["PidsLimit"] == 256
     assert hc["Memory"] == hc["MemorySwap"] and hc["NanoCpus"] > 0
     assert hc["RestartPolicy"] == {"Name": "no"}
-    assert hc["Mounts"] == [{"Type": "volume", "Source": "rendergrid_rg-media", "Target": "/data"}]
+    assert hc["Mounts"] == [{"Type": "volume", "Source": "rendergrid_rg-media", "Target": "/data"},
+                            {"Type": "volume", "Source": "rendergrid_rg-models", "Target": "/models", "ReadOnly": True}]
     assert "Binds" not in hc  # no host paths
     assert t["User"] == "10001"
     assert all(t["Labels"][k] == v for k, v in MANAGED.items())

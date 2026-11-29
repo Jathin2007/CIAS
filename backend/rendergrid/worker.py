@@ -18,6 +18,7 @@ Task kinds:
 Run with:  python -m rendergrid.worker
 """
 
+import json
 import logging
 import os
 import signal
@@ -37,15 +38,17 @@ from rendergrid.db import SessionLocal
 from rendergrid.media import ffmpeg
 from rendergrid.media.ffmpeg import FFmpegCancelled, FFmpegError
 from rendergrid.media.probe import ProbeError, count_video_frames, probe
-from rendergrid.models import Job, MediaAsset, Task
-from rendergrid.schemas import PARAMS_BY_TYPE, AudioParams, CompressParams, ThumbnailParams, TrimParams
+from rendergrid.models import Job, MediaAsset, Task, Transcript
+from rendergrid.schemas import (PARAMS_BY_TYPE, AudioParams, CompressParams, SubtitleParams, ThumbnailParams,
+                                TranscribeParams, TrimParams)
 from rendergrid.services import jobs as svc
 from rendergrid.services.media import apply_probe
 
 log = logging.getLogger("rendergrid.worker")
 
 
-HANDLED_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail")
+HANDLED_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail",
+                 "transcribe", "subtitles")
 
 
 class UnknownTaskKind(Exception):
@@ -233,7 +236,8 @@ class Worker:
         try:
             handler = {"transcode": self._transcode, "video_segment": self._segment,
                        "audio": self._audio, "assemble": self._assemble, "trim": self._trim,
-                       "extract_audio": self._extract_audio, "thumbnail": self._thumbnail}[task.kind]
+                       "extract_audio": self._extract_audio, "thumbnail": self._thumbnail,
+                       "transcribe": self._transcribe, "subtitles": self._subtitles}[task.kind]
             status = "completed" if handler(ctx) else "lost"
         except FFmpegCancelled:
             status = "cancelled"  # job was cancelled/failed; tasks were already closed by that action
@@ -359,6 +363,108 @@ class Worker:
         info.duration_s = None  # a still image has no duration
         return self._finish_single(ctx, partial, "output.jpg", "image/jpeg", info, elapsed,
                                    f"Thumbnail at {p.at_s:g}s ({info.width}×{info.height})")
+
+    # ---- Phase 6: speech --------------------------------------------------------------------
+    def _speech(self, ctx: "TaskContext", language: str, share: float = 1.0):
+        """Run Whisper on the input, reporting progress (scaled to ``share``) and stopping
+        between segments if the job is cancelled or this worker loses its lease."""
+        from rendergrid.speech import transcribe as stt
+
+        duration = ctx.src_duration or 0
+        last = [0.0]
+
+        def on_segment(done_s: float) -> bool:
+            if time.monotonic() - last[0] < 2.0:
+                return True
+            last[0] = time.monotonic()
+            with SessionLocal() as db:
+                if svc.job_should_stop(db, ctx.job_id):
+                    raise FFmpegCancelled("job was cancelled during transcription")
+                if not svc.extend_lease(db, ctx.task.id, self.id):
+                    return False
+                if duration:
+                    svc.set_progress(db, ctx.task.id, self.id, round(min(1.0, done_s / duration) * share, 4))
+            return True
+
+        try:
+            return stt.transcribe(ctx.src, language=None if language == "auto" else language, on_segment=on_segment)
+        except (stt.ModelMissing, stt.TooSlow) as exc:  # deterministic: retrying would do the same
+            raise VerificationError(str(exc)) from exc
+
+    def _save_transcript(self, db, ctx: "TaskContext", t, language: str) -> Transcript:
+        from rendergrid.speech.transcribe import to_srt, to_vtt
+        (ctx.job_dir / "transcript.json").write_text(json.dumps(
+            {"language": t.language, "language_probability": t.language_probability, "duration_s": t.duration_s,
+             "model": t.model, "segments": t.segments}, ensure_ascii=False, indent=1))
+        (ctx.job_dir / "transcript.srt").write_text(to_srt(t.segments))
+        (ctx.job_dir / "transcript.vtt").write_text(to_vtt(t.segments))
+        job = db.get(Job, ctx.job_id)
+        row = Transcript(job_id=ctx.job_id, asset_id=job.input_asset_id, owner_id=job.owner_id, language=t.language,
+                         language_probability=t.language_probability, requested_language=language,
+                         duration_s=t.duration_s, model=t.model, segments=t.segments, text=t.text,
+                         word_count=len(t.text.split()), processing_s=t.processing_s, quality=t.quality,
+                         files_rel=ctx.job_dir_rel)
+        db.add(row)
+        return row
+
+    def _transcribe(self, ctx: "TaskContext") -> bool:
+        from rendergrid.speech.transcribe import Stopped
+        p: TranscribeParams = ctx.params
+        try:
+            t = self._speech(ctx, p.language)
+        except Stopped:
+            return False
+        if not self._still_owner(ctx):
+            return False
+        rtf = t.processing_s / t.duration_s if t.duration_s else 0
+        with SessionLocal() as db:
+            self._save_transcript(db, ctx, t, p.language)  # committed together with the completion below
+            return svc.complete_task(
+                db, self.r, ctx.task, self.id, output_path=None, output_bytes=None,
+                message=(f"Transcribed {t.duration_s:.1f}s of audio in {t.processing_s:.1f}s ({rtf:.2f}× real time) "
+                         f"on {self.id}: {len(t.segments)} segments, language {t.language} "
+                         f"(p={t.language_probability:.2f})" if t.segments else
+                         f"No speech detected in {t.duration_s:.1f}s of audio (language guess {t.language})"))
+
+    def _subtitles(self, ctx: "TaskContext") -> bool:
+        from rendergrid.speech.transcribe import Stopped, to_srt
+        p: SubtitleParams = ctx.params
+        with SessionLocal() as db:
+            job = db.get(Job, ctx.job_id)
+            q = select(Transcript).where(Transcript.asset_id == job.input_asset_id).order_by(Transcript.created_at.desc())
+            if p.language != "auto":
+                q = q.where(Transcript.language == p.language)
+            existing = db.scalars(q.limit(1)).first()
+        new_t = None
+        if existing is not None:
+            segments, how = existing.segments, f"reused transcript {str(existing.id)[:8]}"
+        else:
+            try:
+                new_t = self._speech(ctx, p.language, share=0.5)
+            except Stopped:
+                return False
+            segments, how = new_t.segments, f"transcribed in {new_t.processing_s:.1f}s"
+        if not segments:
+            raise VerificationError("No speech was detected, so there is nothing to subtitle")
+        srt = ctx.job_dir / "subtitles.srt"
+        srt.write_text(to_srt(segments))
+        partial = ctx.partial("output", ".mp4", self.id)
+        cmd = ffmpeg.build_burn_subtitles_cmd(ctx.src, srt, partial, p.font_size, p.crf, self.settings.ffmpeg_threads)
+        elapsed = self._run(ctx, cmd, duration=ctx.src_duration)
+        info = verify_video(partial, ctx.src_duration)
+        if not self._still_owner(ctx):
+            return False
+        final = ctx.job_dir / "output.mp4"
+        partial.replace(final)
+        asset = output_asset(final, f"{ctx.job_dir_rel}/output.mp4", info)
+        asset.video_frames = count_video_frames(final)
+        with SessionLocal() as db:
+            if new_t is not None:
+                self._save_transcript(db, ctx, new_t, p.language)
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=asset.stored_path,
+                                     output_bytes=asset.size_bytes, output_frames=asset.video_frames, output_asset=asset,
+                                     message=f"Burned {len(segments)} subtitle cues into the video ({how}; "
+                                             f"encode {elapsed:.1f}s); output verified")
 
     def _segment(self, ctx: "TaskContext") -> bool:
         p = ctx.task.params

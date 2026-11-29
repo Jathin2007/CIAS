@@ -31,7 +31,7 @@ export default function ReportsPage() {
   return (
     <>
       <PageHeader
-        index="12 — Reports"
+        index="15 — Reports"
         title="What actually happened"
         lede="Counts, sums and percentiles of RenderGrid's own records for a period: jobs, reliability, scaling, AI, storage, security and lab results. Download it as a self-contained HTML report for submissions or reviews."
         actions={

@@ -23,7 +23,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCan } from "@/components/auth";
 import { Button, ErrorNote, PageHeader, Section } from "@/components/ui";
 import { BUILDER_IMPORT, OP_LABEL, params as describe, PlanView } from "@/components/workflow-plan";
-import { api, workflows, type JobType, type Media, type Mode, type WorkflowIn, type WorkflowPlan } from "@/lib/api";
+import { api, SPEECH_LANGUAGES, workflows, type JobType, type Media, type Mode, type WorkflowIn, type WorkflowPlan } from "@/lib/api";
 import { duration } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
 
@@ -35,8 +35,15 @@ type AnyNode = StepNode | SourceNode;
 
 const MAX_STEPS = 6;
 const DRAFT_KEY = "rg:builder:draft";
-const OUTPUT: Record<JobType, "video" | "audio" | "image"> = { compress: "video", trim: "video", extract_audio: "audio", thumbnail: "image" };
-const OPS: JobType[] = ["compress", "trim", "extract_audio", "thumbnail"];
+const OUTPUT: Record<JobType, "video" | "audio" | "image" | "text"> = {
+  compress: "video",
+  trim: "video",
+  extract_audio: "audio",
+  thumbnail: "image",
+  transcribe: "text",
+  subtitles: "video",
+};
+const OPS: JobType[] = ["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles"];
 
 function defaults(op: JobType, media?: Media): Record<string, unknown> {
   switch (op) {
@@ -48,6 +55,10 @@ function defaults(op: JobType, media?: Media): Record<string, unknown> {
       return { format: "m4a", bitrate_k: 128 };
     case "thumbnail":
       return { at_s: 1, width: 640 };
+    case "transcribe":
+      return { language: "auto" };
+    case "subtitles":
+      return { language: "auto", font_size: 20, crf: 23 };
   }
 }
 
@@ -145,6 +156,16 @@ function ParamEditor({ node, media, onChange }: { node: StepNode; media?: Media;
         <div className="grid grid-cols-2 gap-2">
           {row("At s", num("at_s", 0, dur, 0.1))}
           {row("Width", choose("width", [320, 640, 1280]))}
+        </div>
+      );
+    case "transcribe":
+      return <div className="grid grid-cols-2 gap-2">{row("Language", choose("language", [...SPEECH_LANGUAGES]))}</div>;
+    case "subtitles":
+      return (
+        <div className="grid grid-cols-2 gap-2">
+          {row("Language", choose("language", [...SPEECH_LANGUAGES]))}
+          {row("Font size", choose("font_size", [16, 20, 24, 28]))}
+          {row("CRF (18–36)", num("crf", 18, 36))}
         </div>
       );
   }
@@ -356,7 +377,7 @@ export default function BuilderPage() {
   return (
     <>
       <PageHeader
-        index="07 — Workflow Builder"
+        index="09 — Workflow Builder"
         title="Draw the workflow"
         lede="Add operations, connect each one to its input, set its parameters. The backend checks the graph — references, cycles, media types, durations, parameter allowlists — exactly as it checks a Copilot draft, and nothing runs until you approve the checked plan."
         actions={

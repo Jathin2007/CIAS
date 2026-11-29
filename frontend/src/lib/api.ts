@@ -72,7 +72,7 @@ export type TaskCounts = Record<TaskStatus | "total", number>;
 
 export interface Job {
   id: string;
-  type: "compress" | "trim" | "extract_audio" | "thumbnail";
+  type: JobType;
   status: JobStatus;
   strategy: Strategy;
   segment_seconds: number | null;
@@ -322,6 +322,9 @@ export const api = {
   },
   job: (id: string) => request<JobDetail>(`/jobs/${id}`),
   jobLog: (id: string) => request<string>(`/jobs/${id}/log?lines=120`),
+  /** Any job type with its own parameters (validated server-side against the type's allowlist). */
+  createJobRaw: (body: { type: JobType; input_asset_id: string; params: Record<string, unknown> }) =>
+    request<Job>("/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   createJob: (input_asset_id: string, params: CompressParams, opts: JobOptions) =>
     request<Job>("/jobs", {
       method: "POST",
@@ -377,7 +380,7 @@ export function uploadMedia(file: File, onProgress: (fraction: number) => void):
 
 // ---- Phase 4: media operations, workflows, local AI --------------------------------------------
 
-export type JobType = "compress" | "trim" | "extract_audio" | "thumbnail";
+export type JobType = "compress" | "trim" | "extract_audio" | "thumbnail" | "transcribe" | "subtitles";
 
 export const createOperation = (input_asset_id: string, type: Exclude<JobType, "compress">, params: Record<string, unknown>) =>
   request<Job>("/jobs", {
@@ -970,4 +973,81 @@ export const governance = {
   costs: (days: 1 | 7 | 30) => request<CostEstimate>(`/costs?days=${days}`),
   report: (days: 1 | 7 | 30) => request<ActivityReport>(`/reports/summary?days=${days}`),
   reportUrl: (days: 1 | 7 | 30) => `${V1}/reports/export.html?days=${days}`,
+};
+
+// ---- Phase 6: speech --------------------------------------------------------------------------
+
+export const SPEECH_LANGUAGES = ["auto", "en", "hi", "te", "ta", "kn", "ml", "mr", "bn", "gu", "ur", "es", "fr", "de", "ja", "zh", "ar"] as const;
+export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
+
+export interface SpeechStatus {
+  model: string;
+  installed: boolean;
+  languages: string | null;
+  revision: string | null;
+  size_bytes: number | null;
+  fetched_at: string | null;
+  beam_size: number;
+  max_minutes: number;
+  install_hint: string | null;
+}
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TranscriptRow {
+  id: string;
+  job_id: string | null;
+  asset_id: string;
+  source?: string;
+  language: string;
+  language_probability: number;
+  requested_language: string;
+  duration_s: number;
+  model: string;
+  word_count: number;
+  segment_count: number;
+  processing_s: number;
+  realtime_factor: number | null;
+  quality: { mean_logprob?: number | null; dropped_segments?: number; low_confidence?: boolean; language_supported_well?: boolean };
+  created_at: string;
+  preview: string;
+  segments?: TranscriptSegment[];
+}
+
+export interface TranscriptAnswer {
+  found: boolean;
+  answer: string;
+  citations: { at: string; quote: string; seconds?: number; verified: boolean; reason: string | null }[];
+  verified_citations?: number;
+  partial_context: boolean;
+  segments_sent?: number;
+  segments_total?: number;
+  latency_ms?: number;
+  model?: string;
+}
+
+export interface TranscriptSummary {
+  summary: string;
+  topics: string[];
+  chapters: { at: string; seconds: number; title: string }[];
+  dropped_chapters?: { at: string; title: string; reason: string }[];
+  partial_context: boolean;
+  latency_ms?: number;
+  model?: string;
+}
+
+export const speechApi = {
+  status: () => request<SpeechStatus>("/speech/status"),
+  transcripts: (q: { asset_id?: string; job_id?: string } = {}) => {
+    const params = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
+    return request<TranscriptRow[]>(`/transcripts${params.size ? `?${params}` : ""}`);
+  },
+  transcript: (id: string) => request<TranscriptRow>(`/transcripts/${id}`),
+  downloadUrl: (id: string, format: "srt" | "vtt" | "txt" | "json") => `${V1}/transcripts/${id}/download?format=${format}`,
+  ask: (id: string, question: string) => request<TranscriptAnswer>(`/ai/transcripts/${id}/ask`, json({ question })),
+  summary: (id: string) => request<TranscriptSummary>(`/ai/transcripts/${id}/summary`, { method: "POST" }),
 };

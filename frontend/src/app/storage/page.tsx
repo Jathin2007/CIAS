@@ -172,7 +172,7 @@ export default function StoragePage() {
   return (
     <>
       <PageHeader
-        index="08 — Storage Manager"
+        index="06 — Storage Manager"
         title={!s ? "Storage" : remote ? "Hybrid cloud storage" : "Local storage"}
         lede={
           !s

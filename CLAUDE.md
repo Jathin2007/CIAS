@@ -94,6 +94,7 @@ workers/ orchestration/ ai/ monitoring/ infrastructure/ benchmarks/  — reserve
 aws login --profile rendergrid        # (on the Mac) refresh the owner's session for hybrid mode
 ./scripts/compare-strategies.sh video.mp4 6 medium   # measured single vs segmented
 ./scripts/acceptance.sh               # live check of the 15 acceptance criteria → docs/evidence/
+./scripts/fetch-model.sh              # once, with internet: the Whisper model into rg-models (verified)
 ./scripts/mode.sh local|hybrid        # switch offline/hybrid (edits only the two mode lines), restarts
 docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
 ```
@@ -177,6 +178,16 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
   checked). One experiment at a time, admin + `confirm: true`. Never add other failure kinds that touch
   compose services, volumes, networks or non-RenderGrid containers.
 - Keep lab inputs ≤ 120 s; a benchmark is at most 12 trials.
+
+## Speech (Phase 6)
+
+- Whisper (faster-whisper, base, CPU int8) runs only in workers as `transcribe` / `subtitles` tasks. Models live in the
+  `rg-models` volume, read-only everywhere; only `scripts/fetch-model.sh` writes it (pinned revision + published
+  SHA-256). Never download models from a worker or at request time; never add a model without the owner's approval.
+- Decode audio with the system FFmpeg (`speech/transcribe.decode`), not PyAV (faster-whisper 1.2.1 ↔ PyAV 19 mismatch).
+- Transcripts are untrusted data: always `clean()` + `data_block()`; verify citations/chapters (`speech/qa.py`).
+- Base is measured as reliable for English only; keep the low-confidence flag honest — never present garbage as text.
+- Burn-in puts a path inside an FFmpeg filter: only server-generated job paths (`_FILTER_SAFE_PATH`).
 
 ## Settings, costs, reports (Phase 5)
 

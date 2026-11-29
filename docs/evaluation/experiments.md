@@ -117,7 +117,19 @@ worker runs.
 - **AI down:** with the model unreachable, AI endpoints answered `unavailable` while a job was
   still accepted and completed by the workers.
 
-## 6. Acceptance runs (the specification's 15 criteria)
+## 6. Speech (Phase 6)
+
+| Input | Audio | Time | Real-time factor | Result |
+|---|---|---|---|---|
+| English, worker (local mode) | 30.8 s | 4.3 s | 0.14× | 9 segments, `en` p=1.00, word-perfect |
+| English, one-off container with CPU contention | 12.9 s | 7.5–17 s | 0.6–1.3× | two words misheard |
+| Hindi | 6.1 s | 34 s (was up to 158 s before the guards) | 5.6× | `hi` detected, but written in Urdu script; flagged low-confidence |
+
+- Burning 9 subtitle cues into a 31.9 s video, reusing the transcript: an 8.6 s encode.
+- Transcript Q&A: correct answer in 7.4 s, 2/2 citations verified.
+- Summary with 6 chapters: 17.3 s, with one small overstatement ("are stored" for "can be stored").
+
+## 7. Acceptance runs (the specification's 15 criteria)
 
 | Run | Mode | Result | Notes |
 |---|---|---|---|
@@ -126,4 +138,6 @@ worker runs.
 | `acceptance-20261128-1000-hybrid` | S3 + SQS | 11/15 | Run during the unplanned network outage (section 2); not a code failure, kept as evidence |
 | `acceptance-20261128-1125-hybrid` | S3 + SQS | **15/15** | After the controller and broker fixes: crash detected at 4.4 s, 1200/1200 frames, scale-down 15 s after work finished |
 
-The specification's 15 acceptance criteria pass in both modes on the final build.
+| `acceptance-20261129-0825-local` | local | **15/15** | v1.1.0 with Phase 6 speech (no regressions) |
+
+The specification's 15 acceptance criteria pass in both modes on the v1.0.0 build; v1.1.0 was rechecked in local mode because the owner's AWS session had expired.

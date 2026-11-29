@@ -66,6 +66,7 @@ services:
       RG_AWS_BROKER_TOKEN: ${RG_AWS_BROKER_TOKEN:-}   # only api and storage-sync receive this
     volumes:
       - rg-media:/data
+      - rg-models:/models:ro   # speech models (Phase 6); written only by scripts/fetch-model.sh
     networks: [rg-data, rg-edge, rg-cloud]
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -129,6 +130,7 @@ services:
       RG_WORKER_IMAGE: rendergrid/python:dev
       RG_WORKER_NETWORK: rendergrid_rg-data
       RG_MEDIA_VOLUME: rendergrid_rg-media
+      RG_MODELS_VOLUME: rendergrid_rg-models
     networks: [rg-data, rg-control]
     depends_on:
       api: { condition: service_healthy }   # api runs the migrations
@@ -223,3 +225,4 @@ volumes:
   rg-pgdata:
   rg-redis:
   rg-media:
+  rg-models:   # Whisper model files (Phase 6); mounted read-only by the API and workers

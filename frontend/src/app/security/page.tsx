@@ -284,7 +284,7 @@ export default function SecurityPage() {
   return (
     <>
       <PageHeader
-        index="11 — Security & Audit"
+        index="14 — Security & Audit"
         title="Who can do what, and who did"
         lede="Local accounts with three roles. Operators change only their own files, jobs and workflows; admins manage the cluster, storage, queues and accounts. Every change is recorded."
       />

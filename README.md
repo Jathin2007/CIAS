@@ -8,7 +8,8 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: v1.0.0, evaluation-ready.** The specification's 15 acceptance criteria pass live in offline and
+> **Status: v1.1.0.** Phase 6 adds local speech: Whisper transcription, burned-in subtitles and transcript Q&A with
+> verified citations (AI Workspace; `./scripts/fetch-model.sh` once). v1.0.0 was evaluation-ready: The specification's 15 acceptance criteria pass live in offline and
 > hybrid mode (`./scripts/acceptance.sh`, evidence in `docs/evidence/`). Phase 6 (optional AI media) is not built.
 > Phase 5: Visual Workflow Builder, Reports (HTML export), a hypothetical Cost
 > Estimator using prices you enter, and Settings. Benchmark Lab (measured strategy × worker-count runs with CSV/HTML
@@ -46,6 +47,7 @@ the demo and smoke scripts.
 
 ```bash
 ./scripts/create-admin.sh   # first run: create your admin account + a token for the scripts
+./scripts/fetch-model.sh    # once, with internet: the speech model (148 MB, SHA-256 verified)
 ./scripts/smoke-test.sh     # end-to-end: upload → compress → download → verify
 SMOKE_STRATEGY=segmented ./scripts/smoke-test.sh   # same, using parallel segments
 ./scripts/workers.sh 2      # pin the pool at N workers; `./scripts/workers.sh auto` to autoscale
