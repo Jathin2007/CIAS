@@ -16,7 +16,7 @@ from rendergrid.config import get_settings
 from rendergrid.db import get_db
 from rendergrid.models import MediaAsset, Transcript
 from rendergrid.security.deps import Caller, limited, require
-from rendergrid.speech import qa
+from rendergrid.speech import qa, search as search_svc, translate as tr_svc
 from rendergrid.speech.catalog import MODELS, installed
 
 router = APIRouter(tags=["speech"])
@@ -111,3 +111,28 @@ def ask(tid: uuid.UUID, body: AskIn, _: Caller = Depends(require("operator")),
 def summary(tid: uuid.UUID, _: Caller = Depends(require("operator")),
             _l: Caller = Depends(limited("ai", "ai_rate_per_minute", 60)), db: Session = Depends(get_db)):
     return _ai(qa.summarize, _get(db, tid))
+
+
+class TranslateIn(BaseModel):
+    target: str = Field(pattern="^(en|hi|te|ta|es|fr|de|ja|zh|ar)$")
+
+
+@router.post("/ai/transcripts/{tid}/translate", status_code=201)
+def translate(tid: uuid.UUID, body: TranslateIn, _: Caller = Depends(require("operator")),
+              _l: Caller = Depends(limited("ai", "ai_rate_per_minute", 60)), db: Session = Depends(get_db)):
+    try:
+        return _view(_ai(tr_svc.translate, db, _get(db, tid), body.target), True)
+    except tr_svc.TranslateError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/search")
+def search(q: str, ai: bool = True, caller: Caller = Depends(require("viewer")), db: Session = Depends(get_db)):
+    q = q.strip()
+    if not 2 <= len(q) <= 200:
+        raise HTTPException(422, "Search for 2–200 characters")
+    if ai:
+        from rendergrid.security.deps import _limit
+        from rendergrid.config import get_settings
+        _limit(f"ai:{caller.user_id}", get_settings().ai_rate_per_minute, 60)
+    return search_svc.search(db, q, use_ai=ai)
