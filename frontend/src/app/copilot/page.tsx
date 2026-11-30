@@ -83,7 +83,11 @@ export default function CopilotPage() {
   const abort = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
 
-  useEffect(() => end.current?.scrollIntoView({ block: "end", behavior: "smooth" }), [turns]);
+  // Braces matter: scrollIntoView() returns a Promise in current Chromium; returned from an effect,
+  // React treats it as a cleanup function and crashes when the page is left ("i is not a function").
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [turns]);
 
   async function ask(q: string) {
     if (!q.trim() || busy) return;

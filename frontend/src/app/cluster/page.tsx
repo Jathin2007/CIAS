@@ -81,7 +81,9 @@ function PolicyEditor({ current, onSaved }: { current: Policy; onSaved: () => vo
   const [p, setP] = useState<Policy>(current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => setP(current), [current.autoscale, current.min_workers, current.max_workers]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setP(current);
+  }, [current.autoscale, current.min_workers, current.max_workers]); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = p.autoscale !== current.autoscale || p.min_workers !== current.min_workers || p.max_workers !== current.max_workers;
   const sel = "border border-sand bg-surface px-2 py-1 font-mono text-[12.5px]";
 
