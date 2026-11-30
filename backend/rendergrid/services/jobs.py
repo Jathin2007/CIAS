@@ -130,7 +130,8 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
         extra += f", deadline in {payload.deadline_minutes} min"
     if held:
         extra += "; held until the Benchmark Lab releases it"
-    add_event(db, job.id, "created", f"Job created for {asset.original_filename}: {summary}{extra}",
+    name = asset.original_filename or f"the output of an earlier job ({str(asset.id)[:8]})"
+    add_event(db, job.id, "created", f"Job created for {name}: {summary}{extra}",
               params=job.params, strategy=job.strategy, mode=job.mode, priority=payload.priority)
     db.commit()
     # Dispatch only after commit so a worker never sees an uncommitted task.

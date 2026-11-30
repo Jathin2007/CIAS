@@ -95,6 +95,8 @@ aws login --profile rendergrid        # (on the Mac) refresh the owner's session
 ./scripts/compare-strategies.sh video.mp4 6 medium   # measured single vs segmented
 ./scripts/acceptance.sh               # live check of the 15 acceptance criteria → docs/evidence/
 ./scripts/fetch-model.sh              # once, with internet: the Whisper model into rg-models (verified)
+./scripts/backup.sh [list]            # pg_dump → ./backups (+ S3 in hybrid mode)
+./scripts/restore.sh <name> [--from-s3] [--into-live]   # default: verify into a scratch DB
 ./scripts/mode.sh local|hybrid        # switch offline/hybrid (edits only the two mode lines), restarts
 docker compose run --rm --no-deps -v "$PWD/backend:/app" api python -m pytest -p no:cacheprovider -q
 ```
@@ -188,6 +190,17 @@ A job is a set of tasks; workers only execute tasks (`services/jobs.py` document
 - Transcripts are untrusted data: always `clean()` + `data_block()`; verify citations/chapters (`speech/qa.py`).
 - Base is measured as reliable for English only; keep the low-confidence flag honest — never present garbage as text.
 - Burn-in puts a path inside an FFmpeg filter: only server-generated job paths (`_FILTER_SAFE_PATH`).
+
+## Phase 8 (media ops, prediction, AWS monitoring)
+
+- New job types: convert, watermark, hls, quality, scenes, highlights, short (worker handlers in `worker.py`, FFmpeg
+  builders in `media/ops.py`). Watermark text goes through a file with `expansion=none`; paths inside filter
+  expressions must pass `_safe()`. Reports go to `analyses`; batches group ordinary jobs.
+- Prediction (`services/prediction.py`) never guesses without ≥3 similar jobs; forecast feeds `policy.decide(forecast=)`.
+- AWS cost rules: ≤10 custom CloudWatch metrics (now 7, no dimensions), never GetMetricData (not free), cache reads.
+  New AWS resources need the owner's approval; `infrastructure/aws/create-monitoring.sh` is idempotent.
+- Terraform: `tools/terraform` (git-ignored); `plan` only — never `apply` without approval.
+- Backups: `scripts/backup.sh` / `scripts/restore.sh` (verify into a scratch DB by default).
 
 ## Settings, costs, reports (Phase 5)
 

@@ -301,7 +301,11 @@ function TranscriptView({ id, seekTo, onTranslated }: { id: string; seekTo?: num
   return (
     <Section
       title={`Transcript ${shortId(r.id)}`}
-      note={`${r.language} (p=${r.language_probability.toFixed(2)}) · ${r.segment_count} segments · ${r.word_count} words · ${duration(r.duration_s)} of audio transcribed in ${r.processing_s.toFixed(1)} s (${r.realtime_factor?.toFixed(2)}× real time) · ${r.model}`}
+      note={
+        r.quality?.translated_from
+          ? `${r.language} · ${r.segment_count} segments · ${r.word_count} words · machine-translated from ${String(r.quality.source_language)} by the local model (${r.model}); timings kept from the original`
+          : `${r.language} (p=${r.language_probability.toFixed(2)}) · ${r.segment_count} segments · ${r.word_count} words · ${duration(r.duration_s)} of audio transcribed in ${r.processing_s.toFixed(1)} s (${r.realtime_factor?.toFixed(2)}× real time) · ${r.model}`
+      }
       aside={
         <div className="flex flex-wrap items-center gap-1.5">
           <TranslateControl id={r.id} from={r.language} disabled={!canAsk || !r.segment_count} onDone={onTranslated} />

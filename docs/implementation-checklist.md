@@ -165,3 +165,17 @@ Phase 5 is complete.
 - [x] Classroom demonstration guide (docs/evaluation/demo-guide.md)
 - [x] Fixed live: controller replacing current workers after a partial rebuild; start.sh failing in local mode on
       macOS bash 3.2; credential broker refusing callers while its cached credentials were still valid
+
+## Phase 8 — Completion audit (v1.2.0 — see docs/phase-8-report.md)
+- [x] Format conversion (WebM/VP9, MKV, MOV, HEVC, GIF), text watermarks, multi-rendition HLS with in-app player
+- [x] Quality analysis: SSIM, PSNR, loudness (EBU R128) against the true source (VMAF not available in this FFmpeg)
+- [x] Batch processing (one operation over up to 20 files, per-file refusals)
+- [x] Scene detection, explainable highlight extraction, vertical short videos with re-timed subtitles
+- [x] Subtitle translation (local model; keyed lines, per-line fallback, script check, weak languages flagged)
+- [x] Transcript search: BM25 + local-model expansion + yes/no relevance (no embedding model is installed)
+- [x] Processing-time prediction from this machine's history; predictive (Little's law) pre-warming; anomaly detection
+- [x] New operations in workflows, the builder and Copilot drafting
+- [x] PostgreSQL backup to S3 (checksum-verified) and restore-verification into a scratch database
+- [x] Lambda object verifier, CloudWatch metrics (7/10 free) and 3 alarms, USD 1 budget with e-mail alerts
+- [x] Terraform 1.17.2 validate + read-only plan: 28 imports, 0 add, 0 destroy (tag-only differences)
+- [ ] Live restore into the production database — implemented, deliberately not exercised

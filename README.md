@@ -8,7 +8,10 @@ Cloud Infrastructure and Services — 25CS2206E
 A local-first platform that runs entirely on one Apple Silicon laptop with Docker. It needs no paid
 services and no internet connection after setup.
 
-> **Status: v1.1.0.** Phase 6 adds local speech: Whisper transcription, burned-in subtitles and transcript Q&A with
+> **Status: v1.2.0.** Phase 8 completion audit: format conversion, watermarks, HLS, quality analysis, batches,
+> scenes/highlights/shorts, translation, transcript search, prediction and anomaly detection, S3 backups, Lambda +
+> CloudWatch + Budgets, validated Terraform — see docs/phase-8-report.md.
+> v1.1.0: Phase 6 adds local speech: Whisper transcription, burned-in subtitles and transcript Q&A with
 > verified citations (AI Workspace; `./scripts/fetch-model.sh` once). v1.0.0 was evaluation-ready: The specification's 15 acceptance criteria pass live in offline and
 > hybrid mode (`./scripts/acceptance.sh`, evidence in `docs/evidence/`). Phase 6 (optional AI media) is not built.
 > Phase 5: Visual Workflow Builder, Reports (HTML export), a hypothetical Cost

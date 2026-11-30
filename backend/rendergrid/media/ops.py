@@ -129,7 +129,7 @@ def parse_quality(stderr: str) -> dict:
 
 def build_loudness_cmd(src: Path, threads: int) -> list[str]:
     return ["ffmpeg", "-hide_banner", "-nostdin", "-threads", str(threads), "-i", str(src), "-map", "0:a:0",
-            "-af", "ebur128=framelog=quiet", "-f", "null", "-"]
+            "-af", "ebur128=framelog=quiet:peak=true", "-f", "null", "-"]
 
 
 def parse_loudness(stderr: str) -> dict:

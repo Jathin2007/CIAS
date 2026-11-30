@@ -68,6 +68,23 @@ at the end.
   - database and report backups to S3
   - an AWS Budgets alert, which the owner skipped for now
 
+## Phase 8 features
+
+- **No VMAF.** This FFmpeg build has no libvmaf, so quality is SSIM, PSNR and loudness.
+- **Search is not embedding-based.** The only enabled model (qwen2.5:3b) cannot produce embeddings
+  (Ollama returns 501). Search uses keywords, query expansion and a yes/no relevance check: about
+  10–20 s per AI search, and it can miss relevant passages (it missed "files in the cloud" →
+  "S3 bucket").
+- **Translation quality.** Spanish and French are good; Hindi was slow (127 s for 9 lines) and
+  often wrong in meaning, so Hindi, Telugu and Tamil translations are flagged as low confidence.
+- **Highlights are a heuristic** (audio energy, cuts, speech density). They have not been compared
+  with human picks.
+- **Predictive pre-warming and anomaly rules are unit-tested,** but no pre-warm or anomaly fired
+  live this session; that needs bursty load or real faults.
+- **HLS streams stay local** (multi-file outputs are not synced to S3).
+- **Live database restore** (`restore.sh --into-live`) is implemented but was not run against the
+  real database. Restore was verified into a scratch database.
+
 ## Security
 
 - **Plain HTTP on localhost.** The session cookie is therefore not `Secure`. Serving over a network

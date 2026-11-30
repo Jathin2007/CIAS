@@ -200,7 +200,7 @@ export default function JobDetailPage() {
         lede={
           j?.input_asset ? (
             <>
-              Source: <span className="text-ink">{j.input_asset.original_filename}</span>
+              Source: <span className="text-ink">{j.input_asset.original_filename || `output ${shortId(j.input_asset.id)} of an earlier job`}</span>
               {segmented && (
                 <>
                   {" "}· {j.task_counts.total} tasks ({j.total_frames} frames in ~{j.segment_seconds}s segments)

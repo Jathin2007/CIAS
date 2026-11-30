@@ -84,3 +84,15 @@ def test_script_ratio_flags_half_translated_text():
     assert script_ratio("यदि काम रुक जाता है", "hi") > 0.95
     assert script_ratio("यह S3 bucket storage है", "hi") < 0.6
     assert script_ratio("Si el contenedor se cae", "es") == 1.0
+
+
+def test_invented_commentary_is_removed_or_redone(client, db, sample_video, ollama):  # noqa: F811
+    t = transcript(db, client, sample_video)
+    ollama.structured = [{"line1": "Bienvenido a la plataforma. Nota: 'plataforma' puede significar sistema.",
+                          "line2": "Cada trabajador tiene un gigabyte de memoria.",
+                          "line3": "Si el trabajador falla, su tarea se libera. " * 6,     # padded: redone alone
+                          "line4": "Los vídeos se pueden guardar en un bucket privado."},
+                         {"translation": "Si el trabajador falla, su tarea se libera."}]
+    out = client.post(f"{V1}/ai/transcripts/{t.id}/translate", json={"target": "es"}).json()
+    texts = [s["text"] for s in out["segments"]]
+    assert texts[0] == "Bienvenido a la plataforma." and texts[2] == "Si el trabajador falla, su tarea se libera."

@@ -1016,7 +1016,15 @@ export interface TranscriptRow {
   segment_count: number;
   processing_s: number;
   realtime_factor: number | null;
-  quality: { mean_logprob?: number | null; dropped_segments?: number; low_confidence?: boolean; language_supported_well?: boolean };
+  quality: {
+    mean_logprob?: number | null;
+    dropped_segments?: number;
+    low_confidence?: boolean;
+    language_supported_well?: boolean;
+    translated_from?: string;
+    source_language?: string;
+    note?: string;
+  };
   created_at: string;
   preview: string;
   segments?: TranscriptSegment[];
