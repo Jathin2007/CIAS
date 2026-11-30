@@ -38,7 +38,7 @@ from rendergrid.db import SessionLocal
 from rendergrid.media import ffmpeg
 from rendergrid.media.ffmpeg import FFmpegCancelled, FFmpegError
 from rendergrid.media.probe import ProbeError, count_video_frames, probe
-from rendergrid.models import Job, MediaAsset, Task, Transcript
+from rendergrid.models import Analysis, Job, MediaAsset, Task, Transcript
 from rendergrid.schemas import (PARAMS_BY_TYPE, AudioParams, CompressParams, SubtitleParams, ThumbnailParams,
                                 TranscribeParams, TrimParams)
 from rendergrid.services import jobs as svc
@@ -48,7 +48,7 @@ log = logging.getLogger("rendergrid.worker")
 
 
 HANDLED_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail",
-                 "transcribe", "subtitles")
+                 "transcribe", "subtitles", "convert", "watermark", "hls", "quality", "scenes", "highlights", "short")
 
 
 class UnknownTaskKind(Exception):
@@ -237,7 +237,9 @@ class Worker:
             handler = {"transcode": self._transcode, "video_segment": self._segment,
                        "audio": self._audio, "assemble": self._assemble, "trim": self._trim,
                        "extract_audio": self._extract_audio, "thumbnail": self._thumbnail,
-                       "transcribe": self._transcribe, "subtitles": self._subtitles}[task.kind]
+                       "transcribe": self._transcribe, "subtitles": self._subtitles, "convert": self._convert,
+                       "watermark": self._watermark, "hls": self._hls, "quality": self._quality,
+                       "scenes": self._scenes, "highlights": self._highlights, "short": self._short}[task.kind]
             status = "completed" if handler(ctx) else "lost"
         except FFmpegCancelled:
             status = "cancelled"  # job was cancelled/failed; tasks were already closed by that action
@@ -251,7 +253,10 @@ class Worker:
                 status = svc.fail_task(db, ctx.task, self.id, f"Worker error: {exc}", retryable=True)
         finally:
             for p in ctx.scratch:
-                p.unlink(missing_ok=True)
+                if p.is_dir():  # e.g. an interrupted HLS render
+                    __import__("shutil").rmtree(p, ignore_errors=True)
+                else:
+                    p.unlink(missing_ok=True)
             self.current_task, self.current_kind, self.current_job = None, "", ""
             if status == "completed":
                 self.completed += 1
@@ -363,6 +368,246 @@ class Worker:
         info.duration_s = None  # a still image has no duration
         return self._finish_single(ctx, partial, "output.jpg", "image/jpeg", info, elapsed,
                                    f"Thumbnail at {p.at_s:g}s ({info.width}×{info.height})")
+
+    # ---- Phase 8: media operations ------------------------------------------------------------
+    def _measure(self, ctx: "TaskContext", cmd: list[str], name: str) -> str:
+        """Run an analysis command (output discarded) with progress and cancel; return its stderr."""
+        log = ctx.job_dir / f"{name}.log"
+        log.unlink(missing_ok=True)
+        cmd = cmd[:-3] + ffmpeg.PROGRESS_ARGS + cmd[-3:] if cmd[-3:] == ["-f", "null", "-"] else cmd
+        self._run_logged(ctx, cmd, log, duration=ctx.src_duration)
+        return log.read_text(errors="replace")
+
+    def _run_logged(self, ctx: "TaskContext", cmd: list[str], log: Path, *, duration: float | None) -> float:
+        last = [0.0]
+
+        def on_progress(p: float) -> None:
+            if time.monotonic() - last[0] >= 1.0:
+                last[0] = time.monotonic()
+                with SessionLocal() as db:
+                    svc.set_progress(db, ctx.task.id, self.id, round(p, 4))
+
+        def should_cancel() -> bool:
+            with SessionLocal() as db:
+                return svc.job_should_stop(db, ctx.job_id)
+
+        return ffmpeg.run_ffmpeg(cmd, log_path=log, duration_s=duration, on_progress=on_progress,
+                                 should_cancel=should_cancel, timeout_s=self.settings.job_timeout_seconds).elapsed_s
+
+    def _save_analysis(self, ctx: "TaskContext", kind: str, result: dict, message: str) -> bool:
+        if not self._still_owner(ctx):
+            return False
+        (ctx.job_dir / f"{kind}.json").write_text(json.dumps(result, indent=1))
+        with SessionLocal() as db:
+            job = db.get(Job, ctx.job_id)
+            db.add(Analysis(job_id=ctx.job_id, asset_id=job.input_asset_id, kind=kind, result=result))
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=None, output_bytes=None, message=message)
+
+    def _convert(self, ctx: "TaskContext") -> bool:
+        from rendergrid.media import ops
+        p = ctx.params
+        ext = ops.CONTAINER[p.format]
+        partial = ctx.partial("output", ext, self.id)
+        cmd = ops.build_convert_cmd(ctx.src, partial, p.format, p.max_height, p.quality, self.settings.ffmpeg_threads)
+        want = min(ctx.src_duration or 0, ops.GIF_MAX_SECONDS) if p.format == "gif" else ctx.src_duration
+        elapsed = self._run(ctx, cmd, duration=want)
+        if p.format == "gif":
+            try:
+                info = probe(partial)
+            except ProbeError as exc:
+                raise VerificationError(f"GIF unreadable: {exc}") from exc
+            if info.video_codec != "gif" or not info.width:
+                raise VerificationError(f"Output is not an animated GIF (codec {info.video_codec})")
+        else:
+            info = verify_video(partial, ctx.src_duration)
+            want_codec = {"webm": "vp9", "mkv": "h264", "mov": "h264", "mp4_hevc": "hevc"}[p.format]
+            if info.video_codec != want_codec:
+                raise VerificationError(f"Expected {want_codec} video, got {info.video_codec}")
+        return self._finish_single(ctx, partial, f"output{ext}", ops.CONTENT_TYPE[p.format], info, elapsed,
+                                   f"Converted to {p.format} ({info.video_codec}, {info.width}×{info.height})")
+
+    def _watermark(self, ctx: "TaskContext") -> bool:
+        from rendergrid.media import ops
+        p = ctx.params
+        textfile = ctx.job_dir / "watermark.txt"
+        textfile.write_text(p.text, encoding="utf-8")
+        partial = ctx.partial("output", ".mp4", self.id)
+        cmd = ops.build_watermark_cmd(ctx.src, partial, textfile, p.position, p.font_size, p.opacity,
+                                      self.settings.ffmpeg_threads)
+        elapsed = self._run(ctx, cmd, duration=ctx.src_duration)
+        info = verify_video(partial, ctx.src_duration)
+        return self._finish_single(ctx, partial, "output.mp4", "video/mp4", info, elapsed,
+                                   f"Watermarked ({p.position}, {p.font_size}px, opacity {p.opacity:g})")
+
+    def _hls(self, ctx: "TaskContext") -> bool:
+        import shutil
+        from rendergrid.media import ops
+        p = ctx.params
+        with SessionLocal() as db:
+            src_asset = db.get(MediaAsset, db.get(Job, ctx.job_id).input_asset_id)
+            src_h, has_audio = src_asset.height, bool(src_asset.audio_codec)
+        heights = ops.hls_heights(p.renditions, src_h)
+        work = ctx.job_dir / f"hls.{self.id[-6:]}.partial"
+        shutil.rmtree(work, ignore_errors=True)
+        for i in range(len(heights)):
+            (work / f"v{i}").mkdir(parents=True)
+        ctx.scratch.append(work)
+        cmd = ops.build_hls_cmd(ctx.src, work, heights, p.segment_seconds, has_audio, self.settings.ffmpeg_threads)
+        elapsed = self._run(ctx, cmd, duration=ctx.src_duration)
+        master = work / "master.m3u8"
+        if not master.is_file():
+            raise VerificationError("No HLS master playlist was written")
+        renditions = []
+        for i, h in enumerate(heights):
+            idx = work / f"v{i}" / "index.m3u8"
+            text = idx.read_text() if idx.is_file() else ""
+            durs = [float(x) for x in __import__("re").findall(r"#EXTINF:([\d.]+)", text)]
+            segs = sorted((work / f"v{i}").glob("seg_*.ts"))
+            if not durs or len(segs) != len(durs) or "#EXT-X-ENDLIST" not in text:
+                raise VerificationError(f"Rendition {h}p is incomplete ({len(segs)} segments, {len(durs)} listed)")
+            if ctx.src_duration and abs(sum(durs) - ctx.src_duration) > max(1.0, 0.03 * ctx.src_duration):
+                raise VerificationError(f"Rendition {h}p lasts {sum(durs):.2f}s, source {ctx.src_duration:.2f}s")
+            renditions.append({"height": h, "segments": len(segs), "duration_s": round(sum(durs), 2),
+                               "bytes": sum(f.stat().st_size for f in segs)})
+        if not self._still_owner(ctx):
+            return False
+        final = ctx.job_dir / "hls"
+        shutil.rmtree(final, ignore_errors=True)
+        work.rename(final)
+        ctx.scratch.remove(work)
+        rel = f"{ctx.job_dir_rel}/hls/master.m3u8"
+        asset = MediaAsset(id=uuid.uuid4(), kind="output", original_filename="", stored_path=rel,
+                           content_type="application/vnd.apple.mpegurl",
+                           size_bytes=sum(r["bytes"] for r in renditions), sha256=storage.sha256_file(final / "master.m3u8"),
+                           duration_s=renditions[-1]["duration_s"], height=heights[-1],
+                           probe={"hls": {"renditions": renditions, "segment_seconds": p.segment_seconds}},
+                           sync_status="local_only")   # a multi-file stream: served from the volume
+        with SessionLocal() as db:
+            return svc.complete_task(db, self.r, ctx.task, self.id, output_path=rel, output_bytes=asset.size_bytes,
+                                     output_asset=asset,
+                                     message=f"HLS ready: {', '.join(f'{r['height']}p×{r['segments']}' for r in renditions)} "
+                                             f"segments in {elapsed:.1f}s; every playlist verified")
+
+    def _quality(self, ctx: "TaskContext") -> bool:
+        from rendergrid.media import ops
+        with SessionLocal() as db:
+            ref = db.get(MediaAsset, uuid.UUID(db.get(Job, ctx.job_id).params["reference_asset_id"]))
+            out = db.get(MediaAsset, db.get(Job, ctx.job_id).input_asset_id)
+            ref_path, rw, rh, ref_size, ref_audio = storage.resolve(ref.stored_path), ref.width, ref.height, ref.size_bytes, ref.audio_codec
+            out_size, out_br, out_audio = out.size_bytes, out.bit_rate, out.audio_codec
+        stderr = self._measure(ctx, ops.build_quality_cmd(ctx.src, ref_path, rw, rh, self.settings.ffmpeg_threads), "quality")
+        q = ops.parse_quality(stderr)
+        if "ssim" not in q:
+            raise VerificationError("FFmpeg did not report SSIM; the files could not be compared")
+        loud = {}
+        if out_audio:
+            loud["output"] = ops.parse_loudness(self._measure(ctx, ops.build_loudness_cmd(ctx.src, self.settings.ffmpeg_threads), "loud_out"))
+        if ref_audio:
+            loud["source"] = ops.parse_loudness(self._measure(ctx, ops.build_loudness_cmd(ref_path, self.settings.ffmpeg_threads), "loud_src"))
+        ssim = q["ssim"]
+        rating = "excellent" if ssim >= 0.98 else "good" if ssim >= 0.95 else "fair" if ssim >= 0.90 else "poor"
+        result = {**q, "rating": rating, "rating_basis": "SSIM ≥0.98 excellent, ≥0.95 good, ≥0.90 fair (common rule of thumb)",
+                  "reference_asset_id": str(ref.id), "size_ratio": round(out_size / ref_size, 4) if ref_size else None,
+                  "output_bitrate": out_br, "loudness": loud, "vmaf": None,
+                  "vmaf_note": "VMAF is not compiled into this FFmpeg build; SSIM and PSNR are reported instead"}
+        return self._save_analysis(ctx, "quality", result,
+                                   f"Quality vs source: SSIM {ssim:.4f} ({rating}), PSNR {q.get('psnr') or '∞'} dB, "
+                                   f"size {result['size_ratio']:.1%} of source" if result["size_ratio"] else f"SSIM {ssim:.4f}")
+
+    def _detect_scenes(self, ctx: "TaskContext", threshold: float) -> list[dict]:
+        from rendergrid.media import ops
+        meta = ctx.job_dir / f"scenes.{self.id[-6:]}.txt"
+        meta.unlink(missing_ok=True)
+        ctx.scratch.append(meta)
+        self._measure(ctx, ops.build_scenes_cmd(ctx.src, meta, threshold, self.settings.ffmpeg_threads), "scenes")
+        return ops.parse_scenes(meta.read_text() if meta.exists() else "")
+
+    def _audio_energy(self, ctx: "TaskContext") -> list[float]:
+        from rendergrid.media import ops
+        with SessionLocal() as db:
+            has_audio = bool(db.get(MediaAsset, db.get(Job, ctx.job_id).input_asset_id).audio_codec)
+        if not has_audio:
+            return []
+        meta = ctx.job_dir / f"energy.{self.id[-6:]}.txt"
+        meta.unlink(missing_ok=True)
+        ctx.scratch.append(meta)
+        self._measure(ctx, ops.build_energy_cmd(ctx.src, meta, self.settings.ffmpeg_threads), "energy")
+        return ops.parse_energy(meta.read_text() if meta.exists() else "")
+
+    def _scenes(self, ctx: "TaskContext") -> bool:
+        cuts = self._detect_scenes(ctx, ctx.params.threshold)
+        dur = ctx.src_duration or 0
+        bounds = [0.0, *[c["time_s"] for c in cuts], dur]
+        scenes = [{"index": i, "start": round(a, 3), "end": round(b, 3), "duration": round(b - a, 3),
+                   "cut_score": cuts[i - 1]["score"] if i else None} for i, (a, b) in enumerate(zip(bounds, bounds[1:])) if b > a]
+        return self._save_analysis(ctx, "scenes", {"threshold": ctx.params.threshold, "cuts": cuts, "scenes": scenes,
+                                                   "duration_s": dur},
+                                   f"Detected {len(cuts)} scene cut(s) → {len(scenes)} scene(s) (threshold {ctx.params.threshold:g}%)")
+
+    def _transcript_for_input(self, ctx: "TaskContext"):
+        with SessionLocal() as db:
+            aid = db.get(Job, ctx.job_id).input_asset_id
+            t = db.scalars(select(Transcript).where(Transcript.asset_id == aid).order_by(Transcript.created_at.desc()).limit(1)).first()
+            return t.segments if t else None
+
+    def _pick_highlights(self, ctx: "TaskContext", count: int, clip_seconds: int) -> tuple[list[dict], dict]:
+        from rendergrid.media.highlights import score_windows
+        cuts = self._detect_scenes(ctx, 10.0)
+        energy = self._audio_energy(ctx)
+        segments = self._transcript_for_input(ctx)
+        picks = score_windows(ctx.src_duration or 0, cuts, energy, segments, clip_seconds, count)
+        signals = {"scene_cuts": len(cuts), "audio_seconds": len(energy), "transcript_segments": len(segments or [])}
+        return picks, signals
+
+    def _highlights(self, ctx: "TaskContext") -> bool:
+        p = ctx.params
+        picks, signals = self._pick_highlights(ctx, p.count, p.clip_seconds)
+        return self._save_analysis(ctx, "highlights", {"highlights": picks, "signals": signals, "clip_seconds": p.clip_seconds,
+                                                       "method": "z-scored audio energy, scene cuts and speech density"},
+                                   f"Picked {len(picks)} highlight(s) from {signals['scene_cuts']} cuts, "
+                                   f"{signals['audio_seconds']} s of audio and {signals['transcript_segments']} transcript segments")
+
+    def _short(self, ctx: "TaskContext") -> bool:
+        from rendergrid.media.highlights import retime
+        from rendergrid.speech.transcribe import to_srt
+        p = ctx.params
+        picks, signals = self._pick_highlights(ctx, max(1, p.max_seconds // p.clip_seconds), p.clip_seconds)
+        if not picks:
+            raise VerificationError("No highlights could be selected from this video")
+        with SessionLocal() as db:
+            has_audio = bool(db.get(MediaAsset, db.get(Job, ctx.job_id).input_asset_id).audio_codec)
+        parts, labels = [], []
+        for i, w in enumerate(picks):
+            parts.append(f"[0:v]trim=start={w['start']:.3f}:end={w['end']:.3f},setpts=PTS-STARTPTS[v{i}]")
+            if has_audio:
+                parts.append(f"[0:a]atrim=start={w['start']:.3f}:end={w['end']:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            labels.append(f"[v{i}]" + (f"[a{i}]" if has_audio else ""))
+        graph = ";".join(parts) + ";" + "".join(labels) + f"concat=n={len(picks)}:v=1:a={1 if has_audio else 0}[cv]" + ("[ca]" if has_audio else "")
+        post = []
+        if p.vertical:
+            post.append("crop='min(iw,ih*9/16)':ih,scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2")
+        segments = self._transcript_for_input(ctx)
+        cues = retime(segments, picks) if (p.subtitles and segments) else []
+        if cues:
+            srt = ctx.job_dir / "short.srt"
+            srt.write_text(to_srt(cues))
+            from rendergrid.media.ops import _safe
+            post.append(f"subtitles=filename={_safe(srt)}:force_style='FontSize=14,Outline=2,MarginV=60'")
+        graph += ";[cv]" + (",".join(post) if post else "null") + "[outv]"
+        partial = ctx.partial("output", ".mp4", self.id)
+        cmd = [*ffmpeg._base(self.settings.ffmpeg_threads), "-i", str(ctx.src), "-filter_complex", graph, "-map", "[outv]",
+               *(["-map", "[ca]", "-c:a", "aac", "-b:a", "128k"] if has_audio else []),
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+               *ffmpeg.PROGRESS_ARGS, str(partial)]
+        total = sum(w["end"] - w["start"] for w in picks)
+        elapsed = self._run(ctx, cmd, duration=total)
+        info = verify_video(partial, total)
+        if p.vertical and (info.width, info.height) != (720, 1280):
+            raise VerificationError(f"Expected a 720×1280 vertical video, got {info.width}×{info.height}")
+        (ctx.job_dir / "short.json").write_text(json.dumps({"clips": picks, "signals": signals, "subtitle_cues": len(cues)}, indent=1))
+        return self._finish_single(ctx, partial, "output.mp4", "video/mp4", info, elapsed,
+                                   f"Short video: {len(picks)} highlight(s), {total:.1f}s"
+                                   f"{', vertical 9:16' if p.vertical else ''}{f', {len(cues)} subtitle cues' if cues else ''}")
 
     # ---- Phase 6: speech --------------------------------------------------------------------
     def _speech(self, ctx: "TaskContext", language: str, share: float = 1.0):

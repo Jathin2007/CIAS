@@ -76,14 +76,103 @@ class SubtitleParams(BaseModel):
     crf: int = Field(23, ge=18, le=36)
 
 
-JobType = Literal["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles"]
+Height = Literal[240, 360, 480, 720, 1080]
+
+
+class ConvertParams(BaseModel):
+    """Re-encode into another container/codec: WebM (VP9/Opus), MKV, MOV, HEVC MP4 or an animated GIF."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["webm", "mkv", "mov", "mp4_hevc", "gif"] = "webm"
+    max_height: Height | None = None
+    quality: Literal["high", "balanced", "small"] = "balanced"
+
+
+class WatermarkParams(BaseModel):
+    """Burn a short text watermark into the video (the text is drawn, never interpreted)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=60)
+    position: Literal["top_left", "top_right", "bottom_left", "bottom_right", "center"] = "bottom_right"
+    font_size: Literal[18, 24, 32, 40, 48] = 24
+    opacity: float = Field(0.7, ge=0.2, le=1.0)
+
+    @model_validator(mode="after")
+    def _printable(self):
+        if any(not c.isprintable() for c in self.text):
+            raise ValueError("watermark text must be a single line of printable characters")
+        self.text = self.text.strip()
+        if not self.text:
+            raise ValueError("watermark text is empty")
+        return self
+
+
+class HlsParams(BaseModel):
+    """Adaptive HLS: up to three renditions (never upscaled) with segment-aligned keyframes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    renditions: list[Height] = Field(default_factory=lambda: [360, 720], min_length=1, max_length=3)
+    segment_seconds: int = Field(4, ge=2, le=10)
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        self.renditions = sorted(set(self.renditions))
+        return self
+
+
+class QualityParams(BaseModel):
+    """SSIM/PSNR of an output against its own source, plus loudness. The reference is resolved by
+    the server from the job that produced the output; it is never taken from the request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reference_asset_id: str | None = None
+
+
+class SceneParams(BaseModel):
+    """Scene-cut detection (FFmpeg scdet). Threshold in percent: lower finds more cuts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    threshold: float = Field(12.0, ge=4.0, le=50.0)
+
+
+class HighlightParams(BaseModel):
+    """Candidate highlights scored from audio energy, scene cuts and (if transcribed) speech density."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(4, ge=1, le=8)
+    clip_seconds: int = Field(5, ge=2, le=15)
+
+
+class ShortParams(BaseModel):
+    """A short video assembled from the highest-scoring highlights."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_seconds: int = Field(30, ge=6, le=60)
+    clip_seconds: int = Field(5, ge=2, le=10)
+    vertical: bool = True
+    subtitles: bool = True
+
+
+JobType = Literal["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "convert", "watermark",
+                  "hls", "quality", "scenes", "highlights", "short"]
 PARAMS_BY_TYPE: dict[str, type[BaseModel]] = {
     "compress": CompressParams, "trim": TrimParams, "extract_audio": AudioParams, "thumbnail": ThumbnailParams,
-    "transcribe": TranscribeParams, "subtitles": SubtitleParams,
+    "transcribe": TranscribeParams, "subtitles": SubtitleParams, "convert": ConvertParams,
+    "watermark": WatermarkParams, "hls": HlsParams, "quality": QualityParams, "scenes": SceneParams,
+    "highlights": HighlightParams, "short": ShortParams,
 }
 # What each job type consumes and produces (used by workflow validation too).
 OUTPUT_KIND = {"compress": "video", "trim": "video", "extract_audio": "audio", "thumbnail": "image",
-               "transcribe": "text", "subtitles": "video"}
+               "transcribe": "text", "subtitles": "video", "convert": "video", "watermark": "video", "hls": "stream",
+               "quality": "report", "scenes": "report", "highlights": "report", "short": "video"}
+REPORT_TYPES = ("quality", "scenes", "highlights")
 
 Strategy = Literal["single", "segmented"]
 Mode = Literal["economy", "balanced", "turbo"]

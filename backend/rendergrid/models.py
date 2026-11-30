@@ -32,8 +32,9 @@ HARD_MAX_WORKERS = 3  # never exceeded, whatever the policy says
 # dead: exhausted retries or failed deterministically (dead-letter)
 TASK_STATUSES = ("pending", "queued", "running", "completed", "dead", "cancelled")
 TASK_KINDS = ("transcode", "video_segment", "audio", "assemble", "trim", "extract_audio", "thumbnail",
-              "transcribe", "subtitles")
-JOB_TYPES = ("compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles")
+              "transcribe", "subtitles", "convert", "watermark", "hls", "quality", "scenes", "highlights", "short")
+JOB_TYPES = ("compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "convert", "watermark",
+             "hls", "quality", "scenes", "highlights", "short")
 WORKFLOW_STATUSES = ("running", "completed", "failed", "cancelled")
 STEP_STATUSES = ("waiting", "running", "completed", "failed", "cancelled")
 
@@ -128,6 +129,7 @@ class Job(Base):
     error: Mapped[str | None] = mapped_column(Text)
     workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("batches.id", ondelete="SET NULL"), index=True)
     # Phase 5: who created it. NULL for rows created before authentication existed (admin-managed).
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
@@ -508,4 +510,33 @@ class Transcript(Base):
     processing_s: Mapped[float] = mapped_column(Float)        # measured; real-time factor = this / duration
     quality: Mapped[dict] = mapped_column(JSONB, default=dict)  # mean log-prob, dropped segments, low-confidence flag
     files_rel: Mapped[str] = mapped_column(String(512))       # job dir holding transcript.{json,srt,vtt}
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ---- Phase 8: batches and measured analyses -----------------------------------------------------
+
+class Batch(Base):
+    """One operation applied to many files; each file is an ordinary job with batch_id set."""
+
+    __tablename__ = "batches"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120))
+    type: Mapped[str] = mapped_column(String(32))
+    params: Mapped[dict] = mapped_column(JSONB, default=dict)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    rejected: Mapped[list] = mapped_column(JSONB, default=list)   # [{asset_id, reason}] refused at creation
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Analysis(Base):
+    """A measured report about a media file: quality (SSIM/PSNR/loudness), scenes or highlights."""
+
+    __tablename__ = "analyses"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), index=True)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("media_assets.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)
+    result: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

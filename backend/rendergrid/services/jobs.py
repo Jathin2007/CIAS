@@ -35,7 +35,8 @@ log = logging.getLogger(__name__)
 ACTIVE_JOB = ("queued", "running")
 OPEN_TASK = ("pending", "queued", "running")
 DEPENDENCY_KINDS = ("video_segment", "audio")
-FINAL_KINDS = ("transcode", "assemble", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles")  # completing one completes the job
+FINAL_KINDS = ("transcode", "assemble", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "convert",
+               "watermark", "hls", "quality", "scenes", "highlights", "short")  # completing one completes the job
 
 
 PRIORITY_VALUE = {"low": 0, "normal": 1, "high": 2}
@@ -80,8 +81,14 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
     if payload.type != "compress":
         db.add(Task(job_id=job.id, kind=payload.type, seq=0, status="queued", weight=1.0,
                     max_attempts=settings.job_max_attempts))
+        if payload.type == "quality":
+            job.params = {**job.params, "reference_asset_id": str(quality_reference(db, asset))}
         summary = {"trim": "trim", "extract_audio": "audio extraction", "thumbnail": "thumbnail",
-                   "transcribe": "transcription (local Whisper)", "subtitles": "burned-in subtitles"}[payload.type]
+                   "transcribe": "transcription (local Whisper)", "subtitles": "burned-in subtitles",
+                   "convert": f"conversion to {payload.params.get('format')}", "watermark": "text watermark",
+                   "hls": "HLS streaming renditions", "quality": "quality analysis (SSIM/PSNR/loudness)",
+                   "scenes": "scene detection", "highlights": "highlight extraction",
+                   "short": "short video from highlights"}[payload.type]
     elif payload.strategy == "single":
         db.add(Task(job_id=job.id, kind="transcode", seq=0, status="queued", weight=1.0,
                     max_attempts=settings.job_max_attempts))
@@ -137,6 +144,24 @@ def claimable_count(db: Session, job_id: uuid.UUID | None = None) -> int:
     return int(db.scalar(stmt) or 0)
 
 
+QUALITY_SOURCES = ("compress", "convert", "watermark", "subtitles")
+
+
+def quality_reference(db: Session, asset: MediaAsset) -> uuid.UUID:
+    """The source an output was made from — quality is measured against it, never against a
+    file the user picks (a different video would give a meaningless score)."""
+    job = db.scalar(select(Job).where(Job.output_asset_id == asset.id))
+    if job is None or job.type not in QUALITY_SOURCES:
+        raise JobRejected("Quality analysis compares an output with its source: choose an output of a compress, "
+                          "convert, watermark or subtitles job")
+    if job.type == "convert" and (job.params or {}).get("format") == "gif":
+        raise JobRejected("GIF outputs drop frames and colours by design; SSIM/PSNR against the source is not meaningful")
+    ref = db.get(MediaAsset, job.input_asset_id)
+    if ref is None or not ref.local_present:
+        raise JobRejected("The source of this output is no longer on the local volume")
+    return ref.id
+
+
 def check_input(job_type: str, params: dict, asset: MediaAsset) -> None:
     """Reject jobs that cannot work on this input, before anything is queued."""
     if not asset.video_codec or (asset.content_type or "").startswith(("audio/", "image/")):
@@ -148,6 +173,10 @@ def check_input(job_type: str, params: dict, asset: MediaAsset) -> None:
         raise JobRejected(f"Thumbnail time {params['at_s']:g}s is beyond the input's {dur:.1f}s duration")
     if job_type == "extract_audio" and not asset.audio_codec:
         raise JobRejected("This video has no audio track to extract")
+    if job_type in ("highlights", "short") and dur and dur < params["clip_seconds"] * 2:
+        raise JobRejected(f"This video ({dur:.1f}s) is too short to pick highlights of {params['clip_seconds']}s")
+    if job_type == "convert" and params.get("format") == "gif" and dur and dur > 600:
+        raise JobRejected("GIFs are limited to the first 15 seconds; use a source shorter than 10 minutes")
     if job_type in ("transcribe", "subtitles"):
         from rendergrid.config import get_settings as _s
         from rendergrid.speech.catalog import installed
