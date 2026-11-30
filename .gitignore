@@ -37,3 +37,6 @@ infrastructure/terraform/terraform.tfvars
 
 # Script token for scripts/*.sh (scripts/create-admin.sh)
 .api-token
+
+# Database backups (scripts/backup.sh)
+backups/

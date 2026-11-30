@@ -120,7 +120,12 @@ def create_job(db: Session, r: redis.Redis, payload: JobCreate, asset: MediaAsse
         summary = (f"{len(segments)} segments of ~{payload.segment_seconds}s ({timing.frames} frames)"
                    f"{' + audio' if asset.audio_codec else ''} + assembly")
 
+    from rendergrid.services.prediction import predict
+    pred = predict(db, payload.type, payload.strategy, job.params or {}, asset)
+    job.predicted_s = pred.get("seconds")
     extra = f"; {job.mode} mode (≤{job.max_parallel} parallel)"
+    if job.predicted_s:
+        extra += f"; predicted ~{job.predicted_s:.0f}s from {pred['samples']} similar job(s)"
     if job.deadline_at:
         extra += f", deadline in {payload.deadline_minutes} min"
     if held:

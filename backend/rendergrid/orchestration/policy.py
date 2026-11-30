@@ -105,7 +105,10 @@ def _age(now: datetime, t: datetime | None) -> float:
 
 
 def decide(now: datetime, policy: Policy, workers: list[WorkerView], demand: int,
-           res: Resources, mem: Memory, t: Timing = Timing()) -> Decision:
+           res: Resources, mem: Memory, t: Timing = Timing(), forecast: int = 0) -> Decision:
+    """``forecast``: workers predicted to be needed shortly (Little's law on the recent arrival rate
+    and measured task durations). It can raise the target ahead of demand and holds capacity that
+    is about to be needed, but never exceeds the policy maximum."""
     actions: list[Action] = []
 
     # 1. Containers that are no longer running: record and remove.
@@ -146,7 +149,7 @@ def decide(now: datetime, policy: Policy, workers: list[WorkerView], demand: int
     # 3. Desired size.
     hi = max(1, min(policy.max_workers, HARD_MAX_WORKERS))
     lo = max(0, min(policy.min_workers, hi))
-    desired = max(lo, min(demand, hi)) if policy.autoscale else lo
+    desired = max(lo, min(max(demand, forecast), hi)) if policy.autoscale else lo
     active = len(healthy)
     new_mem = mem
 
@@ -162,7 +165,8 @@ def decide(now: datetime, policy: Policy, workers: list[WorkerView], demand: int
                 actions.append(Action("block", blocked, event="scale_blocked"))
             else:
                 why = (f"replacing capacity below minimum ({active}/{lo})" if below_min
-                       else f"demand {demand} > {active} active worker(s)")
+                       else f"demand {demand} > {active} active worker(s)" if demand > active
+                       else f"predicted demand {forecast} > {active} active worker(s) (pre-warming)")
                 actions.append(Action("create", why, event="scale_up"))
                 new_mem = replace(new_mem, last_scale_at=now)
 
@@ -186,7 +190,8 @@ def decide(now: datetime, policy: Policy, workers: list[WorkerView], demand: int
     else:
         new_mem = replace(new_mem, surplus_since=None)
 
-    summary = f"desired {desired} (demand {demand}, policy {lo}–{hi}{'' if policy.autoscale else ', pinned'}), active {active}"
+    summary = (f"desired {desired} (demand {demand}{f', forecast {forecast}' if forecast else ''}, "
+               f"policy {lo}–{hi}{'' if policy.autoscale else ', pinned'}), active {active}")
     return Decision(desired=desired, active=active, actions=actions, memory=new_mem, summary=summary)
 
 

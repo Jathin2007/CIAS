@@ -130,6 +130,7 @@ class Job(Base):
     workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
     batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("batches.id", ondelete="SET NULL"), index=True)
+    predicted_s: Mapped[float | None] = mapped_column(Float)   # processing-time prediction made at creation
     # Phase 5: who created it. NULL for rows created before authentication existed (admin-managed).
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
@@ -540,3 +541,19 @@ class Analysis(Base):
     kind: Mapped[str] = mapped_column(String(16), index=True)
     result: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Anomaly(Base):
+    """Something measured that deviates from what RenderGrid expects (slow job, straggler task,
+    failure burst, memory pressure, stuck queue). Opened once per subject, closed when it clears."""
+
+    __tablename__ = "anomalies"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    severity: Mapped[str] = mapped_column(String(8))            # info | warning | critical
+    subject: Mapped[str] = mapped_column(String(64))            # job/task/worker id or "cluster"
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)

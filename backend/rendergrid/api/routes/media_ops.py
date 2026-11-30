@@ -132,3 +132,31 @@ def hls_file(asset_id: uuid.UUID, name: str, db: Session = Depends(get_db)):
         raise HTTPException(404, "No such file in this stream")
     ctype = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
     return FileResponse(path, media_type=ctype, headers={"Cache-Control": "no-cache" if name.endswith(".m3u8") else "max-age=3600"})
+
+
+# ---- prediction and anomalies ---------------------------------------------------------------------
+
+@router.post("/jobs/predict")
+def predict_job(payload: JobCreate, db: Session = Depends(get_db)):
+    """How long would this job take? Fitted on this machine's completed jobs; null without history."""
+    from rendergrid.services import prediction
+    asset = db.get(MediaAsset, payload.input_asset_id)
+    if asset is None:
+        raise HTTPException(404, "Input file not found")
+    return prediction.predict(db, payload.type, payload.strategy, payload.params, asset)
+
+
+@router.get("/predictions/accuracy")
+def prediction_accuracy(db: Session = Depends(get_db)):
+    from rendergrid.services import prediction
+    return {**prediction.accuracy(db), "forecast": prediction.forecast(db)}
+
+
+@router.get("/anomalies")
+def list_anomalies(open_only: bool = False, limit: int = 50, db: Session = Depends(get_db)):
+    from rendergrid.models import Anomaly
+    q = select(Anomaly).order_by(Anomaly.opened_at.desc()).limit(min(max(limit, 1), 200))
+    if open_only:
+        q = q.where(Anomaly.closed_at.is_(None))
+    return [{"id": a.id, "kind": a.kind, "severity": a.severity, "subject": a.subject, "message": a.message,
+             "data": a.data, "opened_at": a.opened_at, "closed_at": a.closed_at} for a in db.scalars(q)]

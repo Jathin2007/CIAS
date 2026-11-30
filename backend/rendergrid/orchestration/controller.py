@@ -28,7 +28,7 @@ from rendergrid.orchestration import metrics as m
 from rendergrid.orchestration.docker_api import DockerAPI, DockerError, NotManaged
 from rendergrid.orchestration.policy import Memory, Policy, Resources, Timing, WorkerView, decide
 from rendergrid.services import jobs as job_svc
-from rendergrid.services import benchmarks, scheduling, workflows
+from rendergrid.services import anomalies, benchmarks, prediction, scheduling, workflows
 from rendergrid.services import chaos as chaos_svc
 
 log = logging.getLogger("rendergrid.controller")
@@ -249,6 +249,7 @@ class Controller:
                                                  "tick_seconds": self.s.controller_tick_seconds},
             "policy": {"autoscale": policy.autoscale, "min_workers": policy.min_workers, "max_workers": policy.max_workers},
             "desired": decision.desired, "active": decision.active, "demand": demand,
+            "forecast": getattr(self, "last_forecast", None),
             "runnable_tasks": runnable, "running_tasks": running, "summary": decision.summary, "holding": holds,
             "workers": wviews,
             "containers": sorted(stats.values(), key=lambda c: c["name"]),
@@ -343,12 +344,23 @@ class Controller:
             need, runnable, running = scheduling.demand(db)
             workflows.advance_all(db, self.r)  # safety net: settle runs whose steps ended
         res = self.observe_resources()
-        decision = decide(utcnow(), policy, workers, need, res, self.mem, self.timing)
+        with SessionLocal() as db:
+            fc = prediction.forecast(db)
+        self.last_forecast = fc
+        decision = decide(utcnow(), policy, workers, need, res, self.mem, self.timing, forecast=fc["workers"])
         self.mem = decision.memory
         self.execute(decision.actions, decision, need)
         stats = self.container_stats(containers)
         self.publish(policy, decision, need, runnable, running, res, workers, stats)
         self.laboratory(workers)
+        try:
+            with SessionLocal() as db:
+                idle = sum(1 for w in workers if w.state == "running" and w.heartbeat and w.heartbeat.get("state") == "idle")
+                for a in anomalies.scan(db, res.vm_mem_available, idle):
+                    self.event("anomaly", f"{a.severity}: {a.message}", data_kind=a.kind)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("anomaly scan failed")
+            self.event("controller_error", f"anomaly scan failed: {exc.__class__.__name__}: {exc}"[:500])
 
     def run(self) -> None:
         log.info("controller starting; docker via %s", self.s.docker_url)
