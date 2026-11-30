@@ -31,7 +31,16 @@ def main() -> None:
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     log.info("cloud agent started (storage sync: %s, SQS dispatch: %s)", storage_on, queue_on)
     last_sync = 0.0
+    last_metrics = 0.0
     while not stop.is_set():
+        if time.monotonic() - last_metrics >= 60:
+            last_metrics = time.monotonic()
+            try:
+                from rendergrid.cloud import monitoring
+                with SessionLocal() as db:
+                    monitoring.publish(monitoring.app_values(db))
+            except Exception as exc:  # noqa: BLE001 — metrics must never stop sync or dispatch
+                log.warning("could not publish CloudWatch metrics: %s", exc.__class__.__name__)
         try:
             with SessionLocal() as db:
                 if queue_on:

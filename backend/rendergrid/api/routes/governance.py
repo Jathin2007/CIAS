@@ -86,3 +86,17 @@ def report_html(days: int = 7, db: Session = Depends(get_db)):
     return Response(body, media_type="text/html; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="rendergrid-report-{days}d.html"', "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+
+@router.get("/cloud/monitoring")
+def cloud_monitoring(refresh: bool = False):
+    """Lambda verifier, CloudWatch metrics and alarms, and the budget (hybrid mode only)."""
+    s = get_settings()
+    if s.storage_mode != "s3" and s.queue_mode != "sqs":
+        return {"mode": "local", "message": "Local mode: AWS monitoring is not used. Switch to hybrid mode to see it."}
+    from rendergrid.cloud import monitoring
+    from rendergrid.cloud.credentials import CredentialsUnavailable
+    try:
+        return {"mode": "hybrid", **monitoring.overview(refresh)}
+    except CredentialsUnavailable as exc:
+        raise HTTPException(503, f"AWS credentials unavailable: {exc}") from exc

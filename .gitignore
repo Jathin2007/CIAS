@@ -40,3 +40,8 @@ infrastructure/terraform/terraform.tfvars
 
 # Database backups (scripts/backup.sh)
 backups/
+
+# Local tool binaries (Terraform, checksum-verified)
+tools/
+infrastructure/terraform/.build/
+infrastructure/terraform/.terraform.lock.hcl.bak

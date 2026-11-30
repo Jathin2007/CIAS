@@ -1,0 +1,8 @@
+{
+  "LambdaFunctionConfigurations": [{
+    "Id": "rendergrid-object-verifier",
+    "LambdaFunctionArn": "arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:rendergrid-object-verifier",
+    "Events": ["s3:ObjectCreated:*"],
+    "Filter": { "Key": { "FilterRules": [{ "Name": "prefix", "Value": "app/" }] } }
+  }]
+}

@@ -88,7 +88,7 @@ resource "aws_iam_role_policy" "app_sqs" {
         Sid    = "InspectAndRedriveDeadLetters"
         Effect = "Allow"
         Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:SendMessage",
-                  "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
         Resource = aws_sqs_queue.dlq.arn
       },
     ]
