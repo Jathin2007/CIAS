@@ -42,7 +42,7 @@ def out_path(db, j) -> Path:
 def cuts_video(tmp_path_factory) -> Path:
     """6 s with hard cuts at 2 s and 4 s (three different sources) and a tone."""
     out = tmp_path_factory.mktemp("cuts") / "cuts.mp4"
-    srcs = ["testsrc2=size=320x240:rate=25:d=2", "smptebars=size=320x240:rate=25:d=2", "mandelbrot=size=320x240:rate=25:end_pts=2"]
+    srcs = ["testsrc2=size=320x240:rate=25:d=2", "smptebars=size=320x240:rate=25:d=2", "rgbtestsrc=size=320x240:rate=25:d=2"]
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
     for s in srcs:
         args += ["-f", "lavfi", "-t", "2", "-i", s]
@@ -162,3 +162,24 @@ def test_highlight_scoring_prefers_loud_busy_windows():
     assert "audio" in best["reasons"] and best["start"] in (11.0, 12.0)
     cues = retime([{"start": 12.5, "end": 14.0, "text": "loud bit"}], [{"start": 12.0, "end": 15.0}])
     assert cues == [{"start": 0.5, "end": 2.0, "text": "loud bit"}]
+
+
+def test_workflow_chains_new_operations(client, db, cuts_video):
+    a = upload(client, cuts_video, "cuts.mp4")
+    wf = {"name": "brand and share", "mode": "balanced", "steps": [
+        {"id": "w", "op": "watermark", "input": "source", "params": {"text": "RenderGrid"}},
+        {"id": "c", "op": "convert", "input": "w", "params": {"format": "webm", "quality": "small"}},
+        {"id": "s", "op": "scenes", "input": "source", "params": {"threshold": 10}}]}
+    plan = client.post(f"{V1}/workflows/validate", json={"workflow": wf, "input_asset_id": a["id"]}).json()
+    assert plan["validation"]["valid"], plan["validation"]
+    assert plan["validation"]["outputs"]["c"]["kind"] == "video" and plan["validation"]["outputs"]["s"]["kind"] == "report"
+    bad = {**wf, "steps": wf["steps"] + [{"id": "x", "op": "compress", "input": "s", "params": {}}]}
+    v = client.post(f"{V1}/workflows/validate", json={"workflow": bad, "input_asset_id": a["id"]}).json()["validation"]
+    assert not v["valid"] and any("needs a video input" in e["message"] for e in v["errors"])
+    run_ = client.post(f"{V1}/workflows", json={"workflow": wf, "input_asset_id": a["id"]}).json()
+    for _ in range(4):
+        Worker(worker_id="w-wf").drain()
+    r = client.get(f"{V1}/workflows/{run_['id']}").json()
+    assert r["status"] == "completed", [(s["step_id"], s["status"], s["error"]) for s in r["steps"]]
+    webm = next(s for s in r["steps"] if s["step_id"] == "c")["output"]
+    assert probe(storage.resolve(db.get(MediaAsset, uuid.UUID(webm["id"])).stored_path)).video_codec == "vp9"

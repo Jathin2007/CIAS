@@ -107,9 +107,11 @@ def cancel_batch(batch_id: uuid.UUID, caller: Caller = Depends(require("operator
 
 
 @router.get("/analyses")
-def list_analyses(asset_id: uuid.UUID | None = None, kind: str | None = None, limit: int = 50,
-                  db: Session = Depends(get_db)):
+def list_analyses(asset_id: uuid.UUID | None = None, kind: str | None = None, job_id: uuid.UUID | None = None,
+                  limit: int = 50, db: Session = Depends(get_db)):
     q = select(Analysis).order_by(Analysis.created_at.desc()).limit(min(max(limit, 1), 200))
+    if job_id:
+        q = q.where(Analysis.job_id == job_id)
     if asset_id:
         q = q.where(Analysis.asset_id == asset_id)
     if kind:

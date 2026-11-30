@@ -94,6 +94,8 @@ export interface Job {
   finished_at: string | null;
   input_asset: Media | null;
   output_asset: Media | null;
+  predicted_s?: number | null;
+  batch_id?: string | null;
 }
 
 export interface JobDetail extends Job {
@@ -380,7 +382,9 @@ export function uploadMedia(file: File, onProgress: (fraction: number) => void):
 
 // ---- Phase 4: media operations, workflows, local AI --------------------------------------------
 
-export type JobType = "compress" | "trim" | "extract_audio" | "thumbnail" | "transcribe" | "subtitles";
+export type JobType =
+  | "compress" | "trim" | "extract_audio" | "thumbnail" | "transcribe" | "subtitles"
+  | "convert" | "watermark" | "hls" | "quality" | "scenes" | "highlights" | "short";
 
 export const createOperation = (input_asset_id: string, type: Exclude<JobType, "compress">, params: Record<string, unknown>) =>
   request<Job>("/jobs", {
@@ -1050,4 +1054,95 @@ export const speechApi = {
   downloadUrl: (id: string, format: "srt" | "vtt" | "txt" | "json") => `${V1}/transcripts/${id}/download?format=${format}`,
   ask: (id: string, question: string) => request<TranscriptAnswer>(`/ai/transcripts/${id}/ask`, json({ question })),
   summary: (id: string) => request<TranscriptSummary>(`/ai/transcripts/${id}/summary`, { method: "POST" }),
+};
+
+// ---- Phase 8: media operations, batches, analyses, prediction, anomalies, search, AWS ---------------
+
+export interface Prediction {
+  seconds: number | null;
+  low?: number;
+  high?: number;
+  samples: number;
+  basis: string;
+  loo_mae_s?: number | null;
+  model?: string;
+}
+
+export interface BatchRow {
+  id: string;
+  name: string;
+  type: JobType;
+  params: Record<string, unknown>;
+  created_at: string;
+  jobs_total: number;
+  jobs_done: number;
+  status_counts: Record<string, number>;
+  rejected: { asset_id: string; file?: string; reason: string }[];
+  status: string;
+  jobs?: { id: string; status: JobStatus; input: string; output_asset_id: string | null; error: string | null }[];
+}
+
+export interface AnalysisRow {
+  id: string;
+  job_id: string | null;
+  asset_id: string;
+  kind: "quality" | "scenes" | "highlights";
+  result: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AnomalyRow {
+  id: number;
+  kind: string;
+  severity: "info" | "warning" | "critical";
+  subject: string;
+  message: string;
+  data: Record<string, unknown>;
+  opened_at: string;
+  closed_at: string | null;
+}
+
+export interface SearchHit {
+  transcript_id: string;
+  asset_id: string;
+  source: string;
+  language: string;
+  start: number;
+  end: number;
+  text: string;
+  lexical_score: number;
+  ai_relevant?: boolean;
+}
+
+export interface SearchResult {
+  query: string;
+  stages: string[];
+  results: SearchHit[];
+  passages_searched: number;
+  expansion: { terms: string[]; paraphrase: string } | null;
+  judged_relevant: number | null;
+  ai_error: string | null;
+  method: string;
+}
+
+export const opsApi = {
+  predict: (body: { type: JobType; input_asset_id: string; params: Record<string, unknown>; strategy?: Strategy }) =>
+    request<Prediction>("/jobs/predict", json(body)),
+  accuracy: () =>
+    request<{ jobs: number; mae_s?: number; median_abs_pct_error?: number | null; within_25pct?: number; worst_s?: number;
+      forecast: { arrivals_10min: number; median_task_s: number | null; workers: number } }>("/predictions/accuracy"),
+  anomalies: (openOnly = false) => request<AnomalyRow[]>(`/anomalies${openOnly ? "?open_only=true" : ""}`),
+  batches: () => request<BatchRow[]>("/batches"),
+  batch: (id: string) => request<BatchRow>(`/batches/${id}`),
+  createBatch: (body: { name: string; type: JobType; params: Record<string, unknown>; asset_ids: string[] }) =>
+    request<BatchRow>("/batches", json(body)),
+  cancelBatch: (id: string) => request<BatchRow>(`/batches/${id}/cancel`, { method: "POST" }),
+  analyses: (q: { asset_id?: string; kind?: string; job_id?: string } = {}) => {
+    const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
+    return request<AnalysisRow[]>(`/analyses${p.size ? `?${p}` : ""}`);
+  },
+  hlsUrl: (assetId: string) => `${V1}/media/${assetId}/hls/master.m3u8`,
+  search: (q: string, ai = true) => request<SearchResult>(`/search?q=${encodeURIComponent(q)}&ai=${ai}`),
+  translate: (transcriptId: string, target: string) => request<TranscriptRow>(`/ai/transcripts/${transcriptId}/translate`, json({ target })),
+  cloud: (refresh = false) => request<Record<string, any>>(`/cloud/monitoring${refresh ? "?refresh=true" : ""}`), // eslint-disable-line @typescript-eslint/no-explicit-any
 };

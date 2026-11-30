@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { BatchPanel } from "@/components/batch-panel";
 import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section, StatusBadge } from "@/components/ui";
 import { api, type JobStatus } from "@/lib/api";
 import { shortWorker, taskLabel } from "@/components/task-views";
@@ -173,6 +174,7 @@ export default function JobManager() {
           <Empty>{dead.loading ? "Loading…" : "No dead tasks."}</Empty>
         )}
       </Section>
+      <BatchPanel />
     </>
   );
 }

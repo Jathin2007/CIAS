@@ -16,6 +16,7 @@ import {
   Menu,
   PenLine,
   Clapperboard,
+  CloudCog,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -47,6 +48,7 @@ const SECTIONS: { title: string; items: Item[] }[] = [
       { label: "Worker Cluster", href: "/cluster", icon: Boxes },
       { label: "Smart Scheduler", href: "/scheduler", icon: CalendarClock },
       { label: "Storage Manager", href: "/storage", icon: HardDrive },
+      { label: "AWS Monitor", href: "/cloud", icon: CloudCog },
     ],
   },
   {
@@ -200,7 +202,7 @@ export function Sidebar() {
         <Account />
         <div className="mt-3 flex items-center gap-2 px-3 font-mono text-[10.5px] text-muted">
           <Activity size={12} aria-hidden />
-          v1.1.0 · Phase 6
+          v1.2.0 · Phase 8
         </div>
       </aside>
     </>

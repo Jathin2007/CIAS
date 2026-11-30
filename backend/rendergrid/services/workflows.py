@@ -27,15 +27,15 @@ from rendergrid.schemas import OUTPUT_KIND, PARAMS_BY_TYPE, JobCreate
 from rendergrid.services import jobs as job_svc
 from rendergrid.services.scheduling import segment_throughput_fps
 
-SUPPORTED_OPS = ("compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles")
+SUPPORTED_OPS = ("compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "convert", "watermark",
+                 "hls", "short", "scenes", "highlights")
 MAX_STEPS = 6
 
 # Things people ask for that RenderGrid cannot do (yet) — reported, never faked.
 UNSUPPORTED_HINTS = [
-    (r"watermark|logo|overlay", "Watermarking is planned but not implemented yet"),
+    (r"\blogo\b|image overlay|picture.in.picture", "Image/logo overlays are not supported (text watermarks are)"),
     (r"merge|concat|join|combine", "Merging several videos is planned but not implemented yet"),
-    (r"hls|stream|dash|adaptive", "Adaptive HLS streaming is a planned extension"),
-    (r"translat", "Translating speech or subtitles into another language is not supported"),
+    (r"translat", "Translation is not a workflow step: transcribe first, then translate the transcript in the AI Workspace"),
     (r"upscal|enhanc|denois|stabili", "Upscaling/enhancement is not supported"),
 ]
 
@@ -44,7 +44,8 @@ class StepIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,15}$")
-    op: Literal["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "unsupported"]
+    op: Literal["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "convert", "watermark",
+                "hls", "short", "scenes", "highlights", "unsupported"]
     input: str = Field("source", max_length=16)
     params: dict = Field(default_factory=dict)
     note: str = Field("", max_length=200)
@@ -70,7 +71,7 @@ class Issue:
 
 @dataclass
 class Media:
-    kind: Literal["video", "audio", "image", "text"]
+    kind: Literal["video", "audio", "image", "text", "stream", "report"]
     duration: float | None
     height: int | None
     has_audio: bool
@@ -184,6 +185,25 @@ def validate(wf: WorkflowIn, asset: MediaAsset) -> Validation:
                 v.errors.append(Issue(sid, f"'{s.input}' has no audio track, so there is no speech to {s.op.replace('subtitles', 'subtitle')}"))
                 continue
             out[sid] = Media("text", d, None, False) if s.op == "transcribe" else Media("video", d, src.height, True)
+        elif s.op == "convert":
+            h = min(src.height, params.max_height) if (src.height and params.max_height) else src.height
+            gif = params.format == "gif"
+            if gif and d and d > 15:
+                v.warnings.append(Issue(sid, "A GIF keeps only the first 15 seconds"))
+            out[sid] = Media("image" if gif else "video", min(d, 15.0) if (gif and d) else d, min(h or 480, 480) if gif else h,
+                             False if gif else src.has_audio)
+        elif s.op == "watermark":
+            out[sid] = Media("video", d, src.height, src.has_audio)
+        elif s.op == "hls":
+            out[sid] = Media("stream", d, max(params.renditions), src.has_audio)
+        elif s.op == "short":
+            if d is not None and d < params.clip_seconds * 2:
+                v.errors.append(Issue(sid, f"'{s.input}' ({d:.1f}s) is too short for {params.clip_seconds}s highlights"))
+                continue
+            out[sid] = Media("video", min(d or params.max_seconds, params.max_seconds), 1280 if params.vertical else src.height,
+                             src.has_audio)
+        elif s.op in ("scenes", "highlights"):
+            out[sid] = Media("report", d, None, False)
         s.params = params.model_dump()  # normalised, defaults filled in
     v.media = {k: {"kind": m.kind, "duration_s": round(m.duration, 2) if m.duration else None,
                    "height": m.height, "has_audio": m.has_audio} for k, m in out.items()}
@@ -239,6 +259,8 @@ def estimate(db: Session, wf: WorkflowIn, v: Validation, asset: MediaAsset) -> d
         dur = (v.media[src.id]["duration_s"] if src else asset.duration_s) or 0
         if s.op == "thumbnail":
             secs = 1.0
+        elif s.op in ("scenes", "highlights"):
+            secs = max(2.0, dur / 15)
         elif s.op in ("transcribe", "subtitles"):  # Whisper base, CPU int8: measured ≈ real-time factor in report
             secs = max(2.0, dur * 0.25) + (dur * src_fps / fps_meas if (s.op == "subtitles" and fps_meas) else 0)
         elif s.op == "extract_audio":

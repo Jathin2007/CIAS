@@ -22,6 +22,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCan } from "@/components/auth";
 import { Button, ErrorNote, PageHeader, Section } from "@/components/ui";
+import { defaultParams, OpParams, type OpKind } from "@/components/op-params";
 import { BUILDER_IMPORT, OP_LABEL, params as describe, PlanView } from "@/components/workflow-plan";
 import { api, SPEECH_LANGUAGES, workflows, type JobType, type Media, type Mode, type WorkflowIn, type WorkflowPlan } from "@/lib/api";
 import { duration } from "@/lib/format";
@@ -35,15 +36,22 @@ type AnyNode = StepNode | SourceNode;
 
 const MAX_STEPS = 6;
 const DRAFT_KEY = "rg:builder:draft";
-const OUTPUT: Record<JobType, "video" | "audio" | "image" | "text"> = {
+const OUTPUT: Record<JobType, "video" | "audio" | "image" | "text" | "stream" | "report"> = {
   compress: "video",
   trim: "video",
   extract_audio: "audio",
   thumbnail: "image",
   transcribe: "text",
   subtitles: "video",
+  convert: "video",
+  watermark: "video",
+  hls: "stream",
+  quality: "report",
+  scenes: "report",
+  highlights: "report",
+  short: "video",
 };
-const OPS: JobType[] = ["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles"];
+const OPS: JobType[] = ["compress", "trim", "extract_audio", "thumbnail", "transcribe", "subtitles", "convert", "watermark", "hls", "short", "scenes", "highlights"];
 
 function defaults(op: JobType, media?: Media): Record<string, unknown> {
   switch (op) {
@@ -59,6 +67,8 @@ function defaults(op: JobType, media?: Media): Record<string, unknown> {
       return { language: "auto" };
     case "subtitles":
       return { language: "auto", font_size: 20, crf: 23 };
+    default:
+      return defaultParams(op as OpKind, media?.duration_s ?? 10);
   }
 }
 
@@ -166,6 +176,12 @@ function ParamEditor({ node, media, onChange }: { node: StepNode; media?: Media;
           {row("Language", choose("language", [...SPEECH_LANGUAGES]))}
           {row("Font size", choose("font_size", [16, 20, 24, 28]))}
           {row("CRF (18–36)", num("crf", 18, 36))}
+        </div>
+      );
+    default:
+      return (
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+          <OpParams op={node.data.op as OpKind} params={p} onChange={onChange} duration={dur === 86400 ? 0 : dur} />
         </div>
       );
   }
@@ -377,7 +393,7 @@ export default function BuilderPage() {
   return (
     <>
       <PageHeader
-        index="09 — Workflow Builder"
+        index="10 — Workflow Builder"
         title="Draw the workflow"
         lede="Add operations, connect each one to its input, set its parameters. The backend checks the graph — references, cycles, media types, durations, parameter allowlists — exactly as it checks a Copilot draft, and nothing runs until you approve the checked plan."
         actions={

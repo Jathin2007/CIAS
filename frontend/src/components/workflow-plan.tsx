@@ -15,6 +15,12 @@ export const OP_LABEL: Record<string, string> = {
   thumbnail: "Thumbnail",
   transcribe: "Transcribe speech",
   subtitles: "Burn subtitles",
+  convert: "Convert format",
+  watermark: "Text watermark",
+  hls: "HLS streaming",
+  short: "Short video",
+  scenes: "Detect scenes",
+  highlights: "Find highlights",
   unsupported: "Not supported",
 };
 

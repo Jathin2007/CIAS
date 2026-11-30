@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { DispatchPanel } from "@/components/dispatch-panel";
+import { InsightsPanel } from "@/components/insights-panel";
 import { Empty, ErrorNote, PageHeader, Section, Stat, StatusBadge } from "@/components/ui";
 import { api, PRIORITY_LABEL } from "@/lib/api";
 import { duration, shortId, time } from "@/lib/format";
@@ -92,6 +93,7 @@ export default function SchedulerPage() {
           estimate and escalates nothing.
         </p>
       </Section>
+      <InsightsPanel />
       <DispatchPanel />
     </>
   );

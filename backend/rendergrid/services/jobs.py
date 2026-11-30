@@ -564,7 +564,7 @@ def with_stats(job, stats: dict) -> dict:
         "id", "type", "status", "strategy", "segment_seconds", "total_frames", "params", "cancel_requested",
         "mode", "priority", "deadline_at", "max_parallel",
         "error", "input_asset_id", "output_asset_id", "created_at", "started_at", "finished_at",
-        "input_asset", "output_asset")}
+        "input_asset", "output_asset", "predicted_s", "batch_id")}
     if s:
         data.update(progress=1.0 if job.status == "completed" else round(s["progress"], 4),
                     task_counts=s["counts"], workers=sorted(s["workers"]))

@@ -29,8 +29,17 @@ SYSTEM = """You convert a user's request into a RenderGrid workflow (JSON). Avai
 - subtitles: burn subtitles (from speech) into the video picture; output is a video. Params: language "auto",
   font_size 16, 20, 24 or 28, crf 18-36. Use it when the user asks for subtitles or captions ON the video.
   If they only want a subtitle FILE or a transcript, use transcribe.
-- unsupported: anything else (watermark, merging, HLS streaming, translation, upscaling…). Add one step with
-  op "unsupported" and "requested" saying what was asked. Never substitute another operation.
+- convert: change the container/codec. Params: format "webm", "mkv", "mov", "mp4_hevc" or "gif" (GIF keeps 15 s),
+  max_height (optional), quality "high", "balanced" or "small".
+- watermark: draw a short text on the video. Params: text (≤60 chars), position top_left/top_right/bottom_left/
+  bottom_right/center, font_size 18/24/32/40/48, opacity 0.2–1.0.
+- hls: adaptive streaming renditions. Params: renditions (up to 3 of 240,360,480,720,1080), segment_seconds 2–10.
+- short: a short video from the best moments. Params: max_seconds 6–60, clip_seconds 2–10, vertical true/false,
+  subtitles true/false.
+- scenes: detect scene cuts (a report). Params: threshold 4–50.  highlights: pick the best moments (a report).
+  Params: count 1–8, clip_seconds 2–15.
+- unsupported: anything else (merging several videos, image/logo overlays, translation, upscaling…). Add one step
+  with op "unsupported" and "requested" saying what was asked. Never substitute another operation.
 Rules:
 - Each step has a short lowercase id (s1, s2…) and an input: "source" (the uploaded video) or the id of an earlier step
   whose output it processes (e.g. compress the trimmed clip → input "s1").

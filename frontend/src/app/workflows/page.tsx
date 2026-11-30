@@ -150,7 +150,7 @@ export default function WorkflowsPage() {
             <PenLine size={13} aria-hidden /> Open the builder
           </Link>
         }
-        index="08 — Workflows"
+        index="09 — Workflows"
         title="Describe it, check it, run it"
         lede="The local model turns a request into a workflow; the backend then validates every operation, parameter, dependency, cycle, media type and time range, and cross-checks the plan against your words. Nothing runs until you approve the plan. Prefer to draw it yourself? Use the Workflow Builder."
       />

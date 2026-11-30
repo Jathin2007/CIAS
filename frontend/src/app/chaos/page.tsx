@@ -129,7 +129,7 @@ export default function ChaosPage() {
   return (
     <>
       <PageHeader
-        index="12 — Chaos Lab"
+        index="13 — Chaos Lab"
         title="Break it on purpose, then measure"
         lede="Inject one failure into one of RenderGrid's own worker containers and watch recovery happen. The API only records the request; the controller — the only component with Docker access — picks a busy managed worker and acts. Every time below is read from Postgres afterwards."
       />

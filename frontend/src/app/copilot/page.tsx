@@ -124,7 +124,7 @@ export default function CopilotPage() {
   return (
     <>
       <PageHeader
-        index="07 — AI Copilot"
+        index="08 — AI Copilot"
         title="Ask the infrastructure"
         lede="Answers come from a local model (Ollama on this Mac) given only real RenderGrid data. It cannot change anything by itself: when you ask for a change it proposes one, the backend validates it, and nothing happens until you approve."
       />

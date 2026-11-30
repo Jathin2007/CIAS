@@ -2,12 +2,14 @@
 
 import { ArrowLeft, Pause, Play, RotateCcw, Sparkles, Square } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { SegmentMap, TaskTable, WorkerTimeline, shortWorker } from "@/components/task-views";
 import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section, StatusBadge } from "@/components/ui";
+import { AnalysisView } from "@/components/analysis-view";
+import { HlsPlayer } from "@/components/hls-player";
 import { MediaPreview } from "@/components/media-preview";
-import { ai, api, PRIORITY_LABEL, type Diagnosis, type JobDetail, type Media } from "@/lib/api";
+import { ai, api, opsApi, PRIORITY_LABEL, type Diagnosis, type JobDetail, type Media } from "@/lib/api";
 import { bytes, duration, elapsed, reduction, resolution, shortId, time } from "@/lib/format";
 import { usePoll } from "@/lib/use-poll";
 
@@ -18,7 +20,35 @@ const JOB_TITLE = {
   thumbnail: "Thumbnail",
   transcribe: "Transcription",
   subtitles: "Subtitles",
+  convert: "Format conversion",
+  watermark: "Watermark",
+  hls: "HLS streaming",
+  quality: "Quality analysis",
+  scenes: "Scene detection",
+  highlights: "Highlights",
+  short: "Short video",
 } as const;
+
+function QualityButton({ outputId }: { outputId: string }) {
+  const router = useRouter();
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="mt-3">
+      <Button
+        variant="secondary"
+        onClick={() =>
+          api
+            .createJobRaw({ type: "quality", input_asset_id: outputId, params: {} })
+            .then((q) => router.push(`/jobs/${q.id}`))
+            .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+        }
+      >
+        Measure quality vs source (SSIM / PSNR / loudness)
+      </Button>
+      {err && <ErrorNote>{err}</ErrorNote>}
+    </div>
+  );
+}
 
 function DiagnosePanel({ jobId }: { jobId: string }) {
   const [d, setD] = useState<Diagnosis | null>(null);
@@ -266,7 +296,11 @@ export default function JobDetailPage() {
             <Section
               title="Output"
             >
-              {j.output_asset ? (
+              {["quality", "scenes", "highlights"].includes(j.type) ? (
+                <AnalysisView jobId={j.id} />
+              ) : j.output_asset?.content_type === "application/vnd.apple.mpegurl" ? (
+                <HlsPlayer src={opsApi.hlsUrl(j.output_asset.id)} />
+              ) : j.output_asset ? (
                 <>
                   <MediaPreview media={j.output_asset} />
                   <p className="mt-1 font-mono text-[11.5px] text-muted">
@@ -275,6 +309,15 @@ export default function JobDetailPage() {
                 </>
               ) : (
                 <Empty>{active ? "Output will appear when the job completes and passes verification." : "No output was produced."}</Empty>
+              )}
+              {j.status === "completed" && j.output_asset && ["compress", "convert", "watermark", "subtitles"].includes(j.type) &&
+                !(j.type === "convert" && (j.params as unknown as Record<string, unknown>).format === "gif") && (
+                  <QualityButton outputId={j.output_asset.id} />
+                )}
+              {j.predicted_s != null && j.started_at && j.finished_at && (
+                <p className="mt-2 font-mono text-[11.5px] text-muted">
+                  Predicted {j.predicted_s.toFixed(0)} s · actual {((Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000).toFixed(0)} s
+                </p>
               )}
               <div className="mt-6">
                 <Compare input={j.input_asset} output={j.output_asset} />

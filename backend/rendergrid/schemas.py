@@ -303,6 +303,8 @@ class JobOut(BaseModel):
     task_counts: TaskCounts = TaskCounts()
     workers: list[str] = []
     cancel_requested: bool
+    predicted_s: float | None = None
+    batch_id: uuid.UUID | None = None
     error: str | None
     input_asset_id: uuid.UUID
     output_asset_id: uuid.UUID | None

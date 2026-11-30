@@ -86,7 +86,7 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader
-        index="16 — Settings"
+        index="17 — Settings"
         title="What RenderGrid is running with"
         lede="Prices for the cost estimator are edited here by admins. Everything else is the effective configuration, read-only: it comes from .env and applies after a restart, so this page can never quietly change how the platform behaves."
       />

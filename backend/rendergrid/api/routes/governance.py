@@ -100,3 +100,13 @@ def cloud_monitoring(refresh: bool = False):
         return {"mode": "hybrid", **monitoring.overview(refresh)}
     except CredentialsUnavailable as exc:
         raise HTTPException(503, f"AWS credentials unavailable: {exc}") from exc
+
+
+@router.get("/cloud/backups")
+def cloud_backups():
+    """Database backups stored in S3 (made with ./scripts/backup.sh)."""
+    s = get_settings()
+    if s.storage_mode != "s3":
+        return {"mode": "local", "backups": [], "message": "Local mode: backups stay in ./backups on this Mac."}
+    from rendergrid.ops.backup import listing
+    return {"mode": "hybrid", "backups": listing()}

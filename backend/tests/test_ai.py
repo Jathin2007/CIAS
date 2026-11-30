@@ -190,12 +190,12 @@ def test_workflow_draft_is_validated_and_cross_checked(client, ollama, sample_vi
     ollama.structured = [{"name": "x", "mode": "balanced", "steps": [
         {"id": "s1", "op": "compress", "input": "source", "params": {"crf": 30, "width": 640}, "note": "", "requested": ""},
         {"id": "s2", "op": "thumbnail", "input": "s1", "params": {"at_s": 1, "width": 640}, "note": "", "requested": ""},
-        {"id": "s3", "op": "unsupported", "input": "source", "params": {}, "note": "", "requested": "add a watermark"}]}]
+        {"id": "s3", "op": "unsupported", "input": "source", "params": {}, "note": "", "requested": "merge two videos"}]}]
     r = client.post("/api/v1/ai/workflows/draft", json={
-        "prompt": "Convert this video to 720p, compress it and add a watermark using minimum computing resources",
+        "prompt": "Convert this video to 720p, compress it and merge it with another video using minimum computing resources",
         "input_asset_id": a["id"]}).json()
     v = r["validation"]
-    assert not v["valid"] and "Watermarking" in v["errors"][0]["message"]
+    assert not v["valid"] and "Merging" in v["errors"][0]["message"]
     warnings = " | ".join(w["message"] for w in v["warnings"])
     assert "Ignored parameter(s) width" in warnings and "720p" in warnings
     assert "thumbnail" in warnings and "minimum resources" in warnings

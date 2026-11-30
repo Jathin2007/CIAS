@@ -61,10 +61,10 @@ def test_type_and_range_errors(client, db, sample_video, tmp_path):
 def test_unsupported_operations_are_reported_not_faked(client, db, sample_video):
     a = asset(db, upload(client, sample_video))
     w = wf.WorkflowIn.model_validate({"steps": [
-        {"id": "s1", "op": "unsupported", "requested": "add a watermark", "params": {}},
+        {"id": "s1", "op": "unsupported", "requested": "merge two videos", "params": {}},
         {"id": "s2", "op": "compress", "input": "s1", "params": {}}]})
     v = wf.validate(w, a)
-    assert "Watermarking is planned but not implemented" in msgs(v) and "produces no usable output" in msgs(v)
+    assert "Merging several videos" in msgs(v) and "produces no usable output" in msgs(v)
 
 
 def test_cross_check_catches_misread_requests(client, db, sample_video):
@@ -74,7 +74,7 @@ def test_cross_check_catches_misread_requests(client, db, sample_video):
     assert "720p" in warnings                     # resize missing
     assert "thumbnail" in warnings                # thumbnail nobody asked for
     assert "no subtitles step" in warnings        # subtitles (supported since Phase 6) left out
-    assert "Translating speech" in warnings       # translation (still unsupported) silently dropped
+    assert "Translation is not a workflow step" in warnings       # translation (still unsupported) silently dropped
     assert "minimum resources" in warnings        # mode not economy
 
 
@@ -117,8 +117,8 @@ def test_run_executes_chained_steps_and_collects_outputs(client, sample_video):
 def test_invalid_workflow_cannot_run(client, sample_video):
     a = upload(client, sample_video)
     r = client.post("/api/v1/workflows", json={"input_asset_id": a["id"], "workflow": {
-        "steps": [{"id": "s1", "op": "unsupported", "requested": "add a watermark", "params": {}}]}})
-    assert r.status_code == 422 and "Watermark" in str(r.json())
+        "steps": [{"id": "s1", "op": "unsupported", "requested": "merge two videos", "params": {}}]}})
+    assert r.status_code == 422 and "Merging" in str(r.json())
 
 
 def test_failed_step_fails_run_and_stops_dependants(client, sample_video, monkeypatch):

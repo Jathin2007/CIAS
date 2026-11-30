@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Download, MessageSquareText, Mic, Sparkles, Subtitles, XCircle } from "lucide-react";
+import { CheckCircle2, Download, Languages, MessageSquareText, Mic, Search as SearchIcon, Sparkles, Subtitles, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
@@ -9,6 +9,8 @@ import { Button, Empty, ErrorNote, PageHeader, ProgressBar, Section } from "@/co
 import {
   api,
   contentUrl,
+  opsApi,
+  type SearchResult,
   SPEECH_LANGUAGES,
   speechApi,
   type SpeechLanguage,
@@ -155,7 +157,107 @@ function JobWatch({ jobId, onDone }: { jobId: string; onDone: (transcriptId: str
   );
 }
 
-function TranscriptView({ id }: { id: string }) {
+const TARGETS: Record<string, string> = { en: "English", hi: "Hindi", te: "Telugu", ta: "Tamil", es: "Spanish", fr: "French", de: "German", ja: "Japanese", zh: "Chinese", ar: "Arabic" };
+
+function TranslateControl({ id, from, disabled, onDone }: { id: string; from: string; disabled: boolean; onDone: (tid: string) => void }) {
+  const [target, setTarget] = useState(from === "en" ? "es" : "en");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <span className="flex items-center gap-1.5">
+      <select className={sel} value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Translate to">
+        {Object.entries(TARGETS)
+          .filter(([k]) => k !== from)
+          .map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+      </select>
+      <Button
+        variant="secondary"
+        disabled={disabled || busy}
+        onClick={async () => {
+          setBusy(true);
+          setErr(null);
+          try {
+            onDone((await opsApi.translate(id, target)).id);
+          } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <Languages size={13} aria-hidden /> {busy ? "Translating with the local model…" : "Translate"}
+      </Button>
+      {err && <span className="text-[12px] text-terracotta">{err}</span>}
+    </span>
+  );
+}
+
+function Search({ onOpen }: { onOpen: (transcriptId: string, at: number) => void }) {
+  const [q, setQ] = useState("");
+  const [ai, setAi] = useState(true);
+  const [res, setRes] = useState<SearchResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const go = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      setRes(await opsApi.search(q, ai));
+    } catch (x) {
+      setErr(x instanceof Error ? x.message : String(x));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Section title="Search everything that was said" note="Across every transcript. Keyword ranking always; with the local model, related words are added and each top passage gets a yes/no relevance check.">
+      <form onSubmit={go} className="flex flex-wrap items-center gap-2">
+        <input className="min-w-0 flex-1 border border-sand bg-surface px-3 py-1.5 text-[13.5px]" placeholder="e.g. how much memory does a worker get" maxLength={200} value={q} onChange={(e) => setQ(e.target.value)} />
+        <label className="flex items-center gap-1 text-[12.5px]">
+          <input type="checkbox" className="accent-terracotta" checked={ai} onChange={(e) => setAi(e.target.checked)} /> use local model
+        </label>
+        <Button type="submit" disabled={busy || q.trim().length < 2}>
+          <SearchIcon size={13} aria-hidden /> {busy ? "Searching…" : "Search"}
+        </Button>
+      </form>
+      {err && <ErrorNote>{err}</ErrorNote>}
+      {res && (
+        <div className="mt-3">
+          <p className="font-mono text-[11px] text-muted">
+            {res.method} · {res.passages_searched} passages · stages {res.stages.join(" → ")}
+            {res.expansion ? ` · also searched: ${res.expansion.terms.join(", ")}` : ""}
+            {res.ai_error ? ` · model unavailable: ${res.ai_error}` : ""}
+          </p>
+          {res.results.length === 0 ? (
+            <Empty>Nothing relevant was found{res.judged_relevant === 0 ? " (the model judged every candidate unrelated)" : ""}.</Empty>
+          ) : (
+            <ul className="mt-2 space-y-1.5">
+              {res.results.map((h, i) => (
+                <li key={i}>
+                  <button className="text-left text-[13.5px] hover:text-terracotta" onClick={() => onOpen(h.transcript_id, h.start)}>
+                    <span className="font-mono text-[12px] text-terracotta">{mmss(h.start)}</span> {h.text}
+                  </button>
+                  <span className="font-mono text-[11px] text-muted">
+                    {" "}
+                    · {h.source} · {h.language} · keyword {h.lexical_score}
+                    {h.ai_relevant != null ? ` · model: ${h.ai_relevant ? "relevant" : "not confirmed"}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function TranscriptView({ id, seekTo, onTranslated }: { id: string; seekTo?: number; onTranslated: (tid: string) => void }) {
   const t = usePoll(() => speechApi.transcript(id), 60000, [id]);
   const canAsk = useCan("operator");
   const video = useRef<HTMLVideoElement>(null);
@@ -184,6 +286,16 @@ function TranscriptView({ id }: { id: string }) {
     }
   };
   const r = t.data;
+  useEffect(() => {
+    if (seekTo != null && video.current) {
+      const v = video.current;
+      const go = () => {
+        v.currentTime = seekTo;
+      };
+      if (v.readyState >= 1) go();
+      else v.addEventListener("loadedmetadata", go, { once: true });
+    }
+  }, [seekTo, r?.id]);
   if (t.error) return <ErrorNote>{t.error}</ErrorNote>;
   if (!r) return <Empty>Loading the transcript…</Empty>;
   return (
@@ -191,7 +303,8 @@ function TranscriptView({ id }: { id: string }) {
       title={`Transcript ${shortId(r.id)}`}
       note={`${r.language} (p=${r.language_probability.toFixed(2)}) · ${r.segment_count} segments · ${r.word_count} words · ${duration(r.duration_s)} of audio transcribed in ${r.processing_s.toFixed(1)} s (${r.realtime_factor?.toFixed(2)}× real time) · ${r.model}`}
       aside={
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <TranslateControl id={r.id} from={r.language} disabled={!canAsk || !r.segment_count} onDone={onTranslated} />
           {(["srt", "vtt", "txt", "json"] as const).map((f) => (
             <a key={f} href={speechApi.downloadUrl(r.id, f)} className="inline-flex items-center gap-1 border border-sand bg-surface px-2 py-1 font-mono text-[11.5px] hover:border-muted/60">
               <Download size={11} aria-hidden /> {f}
@@ -321,12 +434,19 @@ function Workspace() {
   }, [params]);
 
   const selected = open ?? list.data?.[0]?.id ?? null;
+  const [seek, setSeek] = useState<number | undefined>(undefined);
   return (
     <>
       <PageHeader
-        index="10 — AI Workspace"
+        index="11 — AI Workspace"
         title="What was said"
         lede="Local speech-to-text with Whisper, burned-in subtitles, and answers grounded in the transcript. The model runs on RenderGrid's own workers and the local Ollama model; citations are checked against the transcript before you see them."
+      />
+      <Search
+        onOpen={(tid, at) => {
+          setOpen(tid);
+          setSeek(at);
+        }}
       />
       <Start onStarted={(id) => setJobId(id)} />
       {jobId && (
@@ -363,7 +483,18 @@ function Workspace() {
           ))}
         </ul>
       </Section>
-      {selected && <TranscriptView key={selected} id={selected} />}
+      {selected && (
+        <TranscriptView
+          key={selected}
+          id={selected}
+          seekTo={seek}
+          onTranslated={(tid) => {
+            list.refresh();
+            setOpen(tid);
+            setSeek(undefined);
+          }}
+        />
+      )}
     </>
   );
 }

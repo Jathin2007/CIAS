@@ -306,7 +306,7 @@ export default function BenchmarksPage() {
   return (
     <>
       <PageHeader
-        index="11 — Benchmark Lab"
+        index="12 — Benchmark Lab"
         title="Measured, not claimed"
         lede="Run the same video through single-pass and segmented encoding on a pinned number of workers. Every number comes from job timestamps, verified outputs and the controller's own metrics, and can be exported as CSV or a self-contained HTML report."
       />
